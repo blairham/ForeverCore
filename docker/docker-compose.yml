@@ -48,6 +48,7 @@ services:
         docker: .
       args:
         BUILD_JOBS: ${BUILD_JOBS:-4}
+        BOTS: ${BOTS:-1}
     image: forever-trinitycore:latest
     command: ["worldserver"]
     networks: [forever]
@@ -61,10 +62,16 @@ services:
       CLIENT_BUILD: ${CLIENT_BUILD:-}
       PACKET_LOG: ${PACKET_LOG:-0}   # 1 = packet log (diagnostics, holds chat)
       SOAP_ENABLED: "1"   # for the ForeverCoreClient website; port 7878 is never published
+      PLAYERBOT_CHAT_MODEL: ${PLAYERBOT_CHAT_MODEL:-}   # empty = bots chat without a model
+      PLAYERBOT_CHAT_HOST: ${PLAYERBOT_CHAT_HOST:-host.docker.internal}
+      PLAYERBOT_CHAT_PORT: ${PLAYERBOT_CHAT_PORT:-11434}
     # interactive console: docker compose attach worldserver  (leave with Ctrl+P, Ctrl+Q)
     stdin_open: true
     tty: true
     stop_grace_period: 2m
+    # the chat model default: Ollama on the Docker host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8085:8085"
     volumes:

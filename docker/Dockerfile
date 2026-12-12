@@ -22,6 +22,8 @@ COPY . /src/TrinityCore
 
 # BUILD_JOBS: lower it on small machines (GCC needs ~2 GB RAM per job on the biggest files)
 ARG BUILD_JOBS=4
+# BOTS=1: build the PlayerbotV2 bots into worldserver (forever-bots); 0 = the plain server
+ARG BOTS=1
 # TOOLS=1: also build mapextractor / vmap4extractor / vmap4assembler / mmaps_generator
 ARG TOOLS=1
 WORKDIR /src/TrinityCore/build
@@ -31,6 +33,7 @@ RUN cmake .. \
         -DTOOLS=${TOOLS} \
         -DWITH_WARNINGS=0 \
         -DWITHOUT_GIT=1 \
+        -DBUILD_PLAYERBOT_V2=${BOTS} \
     && make -j"${BUILD_JOBS}" \
     && make install
 
@@ -76,6 +79,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /opt/trinitycore /opt/trinitycore
 # The updater looks for sql/ under the source directory baked in at build time
 COPY --from=build /src/TrinityCore/sql /src/TrinityCore/sql
+# The bots' in-game add-ons, matching this server's bot code (served to players by the ForeverCoreClient website)
+COPY --from=build /src/TrinityCore/src/modules/PlayerbotV2/Addon /opt/trinitycore/addons
 # worldserver's auto-setup imports TDB_full_*.sql from its working directory
 COPY --from=tdb /tdb/ /opt/trinitycore/bin/
 # "docker" is a second build context (docker/, see docker-compose.yml); plain docker build: --build-context docker=docker

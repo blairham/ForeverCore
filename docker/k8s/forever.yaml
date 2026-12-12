@@ -12,6 +12,10 @@ data:
   REALM_LOCAL_ADDRESS: "127.0.0.1"
   REALM_LOCAL_SUBNET_MASK: "255.255.255.0"
   MMAP_PATHFINDING: "0"
+  # Bots' chat model on an Ollama server; empty PLAYERBOT_CHAT_MODEL = bots chat without it (see k8s/README.md)
+  PLAYERBOT_CHAT_MODEL: ""
+  PLAYERBOT_CHAT_HOST: "host.lima.internal"
+  PLAYERBOT_CHAT_PORT: "11434"
 ---
 # ---------------- MySQL ----------------
 apiVersion: v1
