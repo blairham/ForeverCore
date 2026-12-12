@@ -15,8 +15,8 @@ BIN=/opt/trinitycore/bin
 PRODUCT="${CASC_PRODUCT:-wowf}"
 
 generate_mmaps() {
-    if [ ! -d "$OUT/maps" ] || [ ! -f "$OUT/vmaps/GameObjectModels.dtree" ]; then
-        echo "[extract] ERROR: mmaps need the maps and vmaps in $OUT; run the full extraction first."
+    if [ ! -d "$OUT/dbc" ] || [ ! -d "$OUT/maps" ] || [ ! -f "$OUT/vmaps/GameObjectModels.dtree" ]; then
+        echo "[extract] ERROR: mmaps need the dbc, maps and vmaps in $OUT; run the full extraction first."
         exit 1
     fi
     echo "[extract] === mmaps_generator (navigation mesh for bots and pathfinding; takes a while)"
