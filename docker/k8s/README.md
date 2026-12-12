@@ -51,7 +51,7 @@ kubectl --context kind-wow-forever -n forever create configmap overrides   --fro
 kubectl --context kind-wow-forever -n forever apply -f k8s/forever.yaml
 ```
 
-The first worldserver start imports the world DB (a few minutes): watch
+The first worldserver start imports the world DB and the bots' `playerbot` DB (a few minutes): watch
 `kubectl --context kind-wow-forever -n forever logs -f deploy/worldserver`.
 
 ## Play
@@ -60,6 +60,22 @@ The game ports are on `127.0.0.1` (1119/8081/8085), same as compose, so the laun
 (the hosts entry `trinity.actual.battle.net -> 127.0.0.1` and the trusted CA still apply). Without the website,
 create accounts from the worldserver console (`kubectl attach -it deploy/worldserver`, then
 `bnetaccount create mail@example.com Password`).
+
+## Bots
+
+The image has the PlayerbotV2 bots built in (see `../README.md`, "Bots").
+
+- **A MySQL volume from before the bots** has no `playerbot` database (`mysql-init` only runs on an empty volume).
+  Create it once, then restart the worldserver, which imports it:
+  ```sh
+  kubectl --context kind-wow-forever -n forever exec mysql-0 -- sh -c \
+    'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS playerbot; GRANT ALL ON playerbot.* TO \`trinity\`@\`%\`;"'
+  ```
+- **Bot settings**: `Key = Value` lines in `overrides/worldserver.conf` (the `overrides` ConfigMap), then
+  `kubectl rollout restart deploy/worldserver`.
+- **Chat model**: `PLAYERBOT_CHAT_MODEL` in `forever-env` (e.g. `llama3.2:3b`). The default host,
+  `host.lima.internal`, is the Mac running colima; start Ollama there with `OLLAMA_HOST=0.0.0.0 ollama serve` so
+  the cluster can reach it.
 
 ## Notes
 
