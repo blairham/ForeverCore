@@ -1,8 +1,9 @@
 # AWS EKS for the ForeverCore server and website
 
 Terraform for a small EKS cluster in your own AWS account that runs the server (`../k8s/overlays/eks`) and the
-sign-up website (ForeverCoreClient `k8s/overlays/eks`). Minimal on purpose: one cluster, two nodes, MySQL in the
-cluster on EBS (not RDS), no service mesh, no ExternalDNS.
+sign-up website (ForeverCoreClient `k8s/overlays/eks`). Minimal on purpose: one cluster, two nodes, no service mesh,
+no ExternalDNS. MySQL runs in the cluster on EBS by default, or on RDS with `enable_rds` (`rds.tf`), which keeps the
+accounts and characters outside the cluster with point-in-time restore.
 
 | File | What it creates |
 |---|---|
@@ -11,7 +12,9 @@ cluster on EBS (not RDS), no service mesh, no ExternalDNS.
 | `data.tf` | Private S3 bucket for the game data (public access blocked, SSE-S3, TLS only) and the read-only role that only the `forever/game-data-sync` service account gets (Pod Identity) |
 | `dns.tf` | Two Elastic IPs for the game NLB; with `domain` + `hosted_zone_id`: `game.<domain>` → the EIPs, an ACM certificate for `<domain>` and `www.<domain>`, and (with `website_alb_ready`) `<domain>`/`www` → the website's ALB |
 | `github.tf` | The GitHub Actions OIDC provider and a role that can only push to the three ECR repositories, from a branch of blairham/ForeverCore or blairham/ForeverCoreClient |
-| `backup.tf` | Data Lifecycle Manager: a daily snapshot of the MySQL volume, 7 kept |
+| `backup.tf` | Data Lifecycle Manager: a daily snapshot of the in-cluster MySQL volume, 7 kept |
+| `rds.tf` | With `enable_rds`: MySQL 8.4 on RDS in the private subnets, reachable on 3306 from the nodes only; gp3 with storage autoscaling, automated backups (`db_backup_retention_days`, point-in-time restore), deletion protection and a final snapshot. The master password comes only from `TF_VAR_db_master_password` |
+| `downloads.tf` | With `enable_launcher_downloads`: a private S3 bucket for the launcher builds, served over HTTPS by CloudFront (origin access control) at `https://<launcher_downloads_domain>/launchers/<file>`, no public bucket or domain needed |
 
 Versions are pinned: Terraform ≥ 1.10, providers aws ~> 6.75, helm ~> 3.3, kubernetes ~> 3.6 (`.terraform.lock.hcl`
 has the hashes for Linux and macOS), modules vpc 6.9.0, eks 21.30.2, eks-pod-identity 2.12.0, the Load Balancer
@@ -39,6 +42,9 @@ Check the target account read-only first:
   (`aws iam list-open-id-connect-providers`); set it true only in an account that has none.
 - **Network:** the VPC is 10.40.0.0/16; make sure it doesn't overlap a VPC you may peer with.
 - **Tags:** `environment` and `platform` (defaults `dev`, `games`) plus Project / ManagedBy / Cluster, for cost reports.
+- **Bucket Block Public Access:** where an organization policy denies `s3:PutBucketPublicAccessBlock` and the
+  account-level block is already on (`aws s3control get-public-access-block`), set
+  `manage_bucket_public_access_block = false`.
 - **Trust:** the GitHub role lets Actions in `github_repositories` push to this stack's three ECR repositories only.
 
 ## Bring-up
@@ -67,7 +73,14 @@ Then, in order (details in `../k8s/README.md`, "AWS EKS"):
 
 Outputs: `cluster_name`, `kubeconfig_command`, `aws_account_id`, `ecr_registry`, `ecr_repository_urls`,
 `data_bucket`, `game_eip_public_ips`, `game_eip_allocation_ids`, `game_address`, `website_certificate_arn`,
-`github_actions_role_arn`, `data_sync_role_arn`, `lb_controller_role_arn`, `ebs_csi_role_arn`, `eks_params_env`.
+`github_actions_role_arn`, `data_sync_role_arn`, `lb_controller_role_arn`, `ebs_csi_role_arn`, `eks_params_env`,
+`db_endpoint` (with `enable_rds`: `DB_HOST` in `forever-env`), `launcher_downloads_bucket` and
+`launcher_downloads_domain` (with `enable_launcher_downloads`: upload with `aws s3 cp <file> s3://<bucket>/launchers/`
+and point the website's `LAUNCHER_*_URL` at the domain).
+
+With `enable_rds`, run the one-off database setup (the five databases and the `trinity` user, the same SQL as
+`../mysql-init/01-trinity.sh`) against `db_endpoint` as the master user, set `DB_HOST` to it, and leave the MySQL
+StatefulSet out of the overlay.
 
 ## The game address
 
@@ -99,6 +112,8 @@ each AZ. Per-pod requests and limits: `../k8s/README.md`, "Node sizing".
 | CloudWatch (control plane audit log), KMS key for Secrets | | ~$2-3 |
 | Route 53 hosted zone (if you add one for this) | $0.50 | $0.50 |
 | **Total** | | **~$270-290** + data transfer out |
+| *Optional:* RDS db.t4g.medium, 20 GB gp3, 7-day backups | $0.065/h + $0.115/GB | ~$50 |
+| *Optional:* launcher downloads (S3 + CloudFront) | per GB served | ~$0-2 for a small realm |
 
 Data transfer out to players is $0.09/GB after the first 100 GB a month (free tier across the account). A game
 session is light (tens of MB per player-hour), so a small realm stays in the free 100 GB. t4g CPU credits: sustained
@@ -110,7 +125,8 @@ control plane and the NAT gateway are the fixed floor (~$106).
 
 1. Delete what Kubernetes created in AWS first, or `terraform destroy` stalls on the VPC (the NLB, the ALB and their
    security groups and ENIs are the controller's): `../k8s/README.md`, "Teardown".
-2. Snapshot or dump MySQL if you want to keep accounts and characters (`../k8s/README.md`, "Backups").
+2. Snapshot or dump MySQL if you want to keep accounts and characters (`../k8s/README.md`, "Backups"). On RDS,
+   the destroy itself takes a final snapshot (`<name>-mysql-final`); deletion protection is lifted by step 3.
 3. `allow_destroy_with_data = true` in `terraform.tfvars`, `terraform apply` (lets terraform empty the data bucket
    and the ECR repositories), then `terraform destroy`.
 4. Left behind on purpose, still billed until you delete them: the retained MySQL EBS volume (`forever-backup=daily`,
