@@ -1,0 +1,66 @@
+# The bots' chat model in the cluster: Ollama on the nodes' CPU (Graviton, no GPU) with llama3.2:3b, a small model
+# that answers a short bot line in a few seconds. The bot-bridge sidecar of worldserver asks it at
+# http://ollama:11434/v1 (forever-env); the launcher's Bots tab (Server mode) manages it through the website.
+# Models are kept on the ollama-models gp3 volume; the ollama-pull Job downloads the model once (about 2 GB).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: ollama-models, namespace: forever }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 10Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ollama, namespace: forever }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: ollama } }
+  template:
+    metadata: { labels: { app: ollama } }
+    spec:
+      containers:
+        - name: ollama
+          image: ollama/ollama:0.40.18
+          ports: [{ name: http, containerPort: 11434 }]
+          env:
+            - { name: OLLAMA_HOST, value: "0.0.0.0:11434" }
+            # keep the model loaded between bot lines (loading it takes longer than answering)
+            - { name: OLLAMA_KEEP_ALIVE, value: "24h" }
+            - { name: OLLAMA_NUM_PARALLEL, value: "2" }
+            - { name: OLLAMA_CONTEXT_LENGTH, value: "4096" }
+          resources:
+            requests: { cpu: "2", memory: 3Gi }
+            limits: { memory: 6Gi }
+          readinessProbe:
+            httpGet: { path: /api/version, port: http }
+            periodSeconds: 10
+          volumeMounts:
+            - { name: models, mountPath: /root/.ollama }
+      volumes:
+        - { name: models, persistentVolumeClaim: { claimName: ollama-models } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: ollama, namespace: forever }
+spec:
+  selector: { app: ollama }
+  ports: [{ name: http, port: 11434, targetPort: http }]
+---
+# Downloads the model into the running Ollama (ollama pull is a no-op when it is already there). Retries until Ollama
+# answers. Delete and re-apply to pull again.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: ollama-pull, namespace: forever }
+spec:
+  backoffLimit: 20
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: pull
+          image: ollama/ollama:0.40.18
+          command: ["ollama", "pull", "llama3.2:3b"]
+          env:
+            - { name: OLLAMA_HOST, value: "http://ollama:11434" }

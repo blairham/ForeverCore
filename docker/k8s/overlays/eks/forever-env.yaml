@@ -6,6 +6,9 @@ data:
   # Replaced from params.env: what bnetserver hands the client for the realm. A DNS name works (bnetserver resolves
   # auth.realmlist.address itself, every RealmsStateUpdateDelay); game.<domain> points at the NLB's Elastic IPs.
   PUBLIC_ADDRESS: "REPLACED_FROM_PARAMS"
-  # bots use their built-in lines in the cloud: no bot-bridge sidecar, no model
-  BOT_BRIDGE: "0"
+  # bots chat through the bot-bridge sidecar and the in-cluster Ollama (ollama.yaml); the launcher's Bots tab picks
+  # the model (it rewrites BOT_BRIDGE_MODEL)
+  BOT_BRIDGE: "1"
+  BOT_BRIDGE_URL: "http://ollama:11434/v1"
+  BOT_BRIDGE_MODEL: "llama3.2:3b"
   MMAP_PATHFINDING: "1"
