@@ -44,8 +44,6 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-      additional_contexts:
-        docker: .
       args:
         BUILD_JOBS: ${BUILD_JOBS:-4}
         BOTS: ${BOTS:-1}

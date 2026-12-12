@@ -1,5 +1,6 @@
-# ForeverCore (WoW Forever client 1.60.1) built from this checkout. Build context: the repository root
-# (docker compose does that from docker/docker-compose.yml).
+# ForeverCore (WoW Forever client 1.60.1) built from this checkout. Only Docker is needed, from the repository root:
+#   docker build -f docker/Dockerfile -t forever-trinitycore .
+# (docker compose does the same from docker/docker-compose.yml.)
 #
 # Stage 1: compile worldserver + bnetserver
 # Stage 2: download the Forever database release (world + hotfixes)
@@ -16,9 +17,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# The sources only: docker/ is not in this context (Dockerfile.dockerignore), so editing the entrypoint does not
-# recompile the core
-COPY . /src/TrinityCore
+# Only what CMake reads, so editing docker/ (the entrypoint) or the docs never recompiles the core
+WORKDIR /src/TrinityCore
+COPY CMakeLists.txt PreLoad.cmake revision_data.h.in.cmake ./
+COPY cmake/ cmake/
+COPY dep/ dep/
+COPY tests/ tests/
+COPY sql/ sql/
+COPY src/ src/
 
 # BUILD_JOBS: lower it on small machines (GCC needs ~2 GB RAM per job on the biggest files)
 ARG BUILD_JOBS=4
@@ -92,8 +98,7 @@ COPY --from=build /src/TrinityCore/sql /src/TrinityCore/sql
 COPY --from=build /src/TrinityCore/src/modules/PlayerbotV2/Addon /opt/trinitycore/addons
 # worldserver's auto-setup imports TDB_full_*.sql from its working directory
 COPY --from=tdb /tdb/ /opt/trinitycore/bin/
-# "docker" is a second build context (docker/, see docker-compose.yml); plain docker build: --build-context docker=docker
-COPY --from=docker entrypoint.sh extract.sh /usr/local/bin/
+COPY docker/entrypoint.sh docker/extract.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/extract.sh \
     && mkdir -p /opt/trinitycore/data /opt/trinitycore/logs /opt/trinitycore/certs /opt/trinitycore/overrides
 
