@@ -21,7 +21,7 @@ git clone -b docker https://github.com/blairham/ForeverCore.git && cd ForeverCor
 cp .env.example .env               # passwords, PUBLIC_ADDRESS (public IP or DNS name), WOW_DIR, CLIENT_BUILD
 ./scripts/gen-certs.sh             # your own CA + server certificate (never share certs/ca/forever_root_ca.key)
 docker compose build               # compiles ForeverCore, takes a while
-docker compose run --rm extractor  # extracts the game data from your client into ./data
+docker compose run --rm extractor  # extracts the game data and the bots' navigation mesh into ./data
 docker compose up -d
 docker compose logs -f worldserver # the first start imports the database (a few minutes)
 ```
@@ -77,6 +77,11 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
   `forevercore-bots`, which the ForeverCoreClient launcher's Bots tab sets up). Without a reachable model the bots
   answer with fixed lines. `BOT_SWEARING=1` lets them swear (rude words only).
 
+- **Navigation mesh**: world bots are only placed where `data/mmaps` exists, and pathfinding (`MMAP_PATHFINDING=1`)
+  uses it. The extractor generates it by default (`EXTRACT_MMAPS=1`; it adds a while to the extraction). An install
+  extracted without it: `docker compose run --rm -e MMAPS_ONLY=1 extractor` (no client needed), then restart the
+  worldserver. Without it the worldserver log warns at start.
+
 ## Good to know
 
 - **Client builds**: set `CLIENT_BUILD` in `.env` to builds newer than the code knows (comma-separated); the build
@@ -95,7 +100,7 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
 | `Dockerfile` | Compiles worldserver, bnetserver and the extractors from the repository root; downloads the Forever database release. |
 | `docker-compose.yml`, `.env.example` | mysql, worldserver, bnetserver, extractor (profile `tools`). |
 | `entrypoint.sh` | Writes the configs from the environment at start, marks the realm online. |
-| `extract.sh` | Game data extraction (maps, vmaps, optional mmaps). |
+| `extract.sh` | Game data extraction (maps, vmaps, and the mmaps navigation mesh; `MMAPS_ONLY=1` for the mesh alone). |
 | `mysql-init/` | Creates the four databases and the TrinityCore user on the first MySQL start. |
 | `overrides/` | Your config overrides (`*.example` to start from). |
 | `scripts/` | `gen-certs.sh`, `upload-dokploy.sh`, `pkt-dump.py`. |

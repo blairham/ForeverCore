@@ -11,7 +11,8 @@ The account sign-up website is in [blairham/ForeverCoreClient](https://github.co
 - Docker/Colima, `kind`, and `kubectl`.
 - The server image built locally: `docker compose build` (produces `forever-trinitycore:latest`).
 - Extracted game data and your certificates on the host (as for compose):
-  `./scripts/gen-certs.sh` and `docker compose run --rm extractor`.
+  `./scripts/gen-certs.sh` and `docker compose run --rm extractor` (which also builds the bots' navigation mesh,
+  `data/mmaps`; without it no world bots are placed).
 
 ## 1. Create the cluster
 

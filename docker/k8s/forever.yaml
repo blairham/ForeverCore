@@ -11,7 +11,7 @@ data:
   PUBLIC_ADDRESS: "127.0.0.1"
   REALM_LOCAL_ADDRESS: "127.0.0.1"
   REALM_LOCAL_SUBNET_MASK: "255.255.255.0"
-  MMAP_PATHFINDING: "0"
+  MMAP_PATHFINDING: "1"
   # Bots' chat and actions through the bot-bridge sidecar (see k8s/README.md)
   BOT_BRIDGE: "1"
   BOT_SWEARING: "0"

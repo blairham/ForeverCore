@@ -198,6 +198,18 @@ check_data() {
     fi
 }
 
+# World bots are only placed where the navigation mesh (data/mmaps) exists, and the bots' own log is the only place that
+# says so. Say it where people look, with the fix.
+check_mmaps() {
+    ls "$ROOT/data/mmaps/"*.mmap >/dev/null 2>&1 && return 0
+    if [ -f "$ETC/worldserver.conf.d/zz-forever-bots.conf" ]; then
+        echo "[entrypoint] WARNING: no navigation mesh in data/mmaps: world bots will not be placed around players."
+        echo "[entrypoint]          Generate it once: docker compose run --rm -e MMAPS_ONLY=1 extractor, then restart worldserver."
+    elif [ "${MMAP_PATHFINDING:-0}" = 1 ]; then
+        echo "[entrypoint] WARNING: MMAP_PATHFINDING=1 but data/mmaps is empty: creatures move without pathfinding."
+    fi
+}
+
 check_certs() {
     if [ ! -f "$CERTS/forever.cert.pem" ] || [ ! -f "$CERTS/forever.key.pem" ]; then
         echo "[entrypoint] ERROR: $CERTS/forever.cert.pem and forever.key.pem are required."
@@ -261,6 +273,7 @@ case "${1:-worldserver}" in
         configure_worldserver
         write_client_build_override
         check_data
+        check_mmaps
         wait_for_mysql
         init_playerbot_db
         exec "$ROOT/bin/worldserver" -c "$ETC/worldserver.conf" "$@"
