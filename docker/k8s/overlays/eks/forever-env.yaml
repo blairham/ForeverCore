@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forever-env
+data:
+  # Replaced from params.env: what bnetserver hands the client for the realm. A DNS name works (bnetserver resolves
+  # auth.realmlist.address itself, every RealmsStateUpdateDelay); game.<domain> points at the NLB's Elastic IPs.
+  PUBLIC_ADDRESS: "REPLACED_FROM_PARAMS"
+  # bots use their built-in lines in the cloud: no bot-bridge sidecar, no model
+  BOT_BRIDGE: "0"
+  MMAP_PATHFINDING: "1"

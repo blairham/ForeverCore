@@ -1,0 +1,22 @@
+# Game data from the node's /forever/data (kind-cluster.yaml mounts the Mac's data/ there), and the bot-bridge sidecar
+- op: add
+  path: /spec/template/spec/volumes/0
+  value: { name: data, hostPath: { path: /forever/data, type: Directory } }
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts/-
+  value: { name: bridge, mountPath: /opt/trinitycore/bridge }
+# Bot chat: reads the worldserver's bridge folder and asks the model on the Mac's Ollama (the launcher's Bots tab).
+# host.lima.internal reaches the Mac's 127.0.0.1 from colima. Without a model, bots use fixed lines.
+- op: add
+  path: /spec/template/spec/containers/-
+  value:
+    name: bot-bridge
+    image: forever-bot-bridge:latest
+    imagePullPolicy: IfNotPresent
+    envFrom: [{ configMapRef: { name: forever-env } }]
+    args: ["/bridge", "--url", "$(BOT_BRIDGE_URL)", "--model", "$(BOT_BRIDGE_MODEL)"]
+    volumeMounts:
+      - { name: bridge, mountPath: /bridge }
+- op: add
+  path: /spec/template/spec/volumes/-
+  value: { name: bridge, persistentVolumeClaim: { claimName: bot-bridge } }

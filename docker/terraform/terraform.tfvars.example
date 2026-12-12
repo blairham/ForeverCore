@@ -1,0 +1,17 @@
+# cp terraform.tfvars.example terraform.tfvars (git-ignored), then terraform init && terraform apply
+aws_profile = "personal" # your AWS CLI profile for the personal account
+
+# region             = "us-east-1"
+# cluster_name       = "forever"
+# node_instance_type = "t4g.large"
+# node_count         = 2
+
+# Optional: a domain whose Route 53 hosted zone is in this account. game.<domain> -> the game Elastic IPs, plus an
+# ACM certificate for <domain> and www.<domain>. After the website's Ingress has created its ALB, set
+# website_alb_ready = true and apply again for the <domain>/www.<domain> records.
+# domain            = "example.com"
+# hosted_zone_id    = "Z0123456789ABCDEFGHIJ"
+# website_alb_ready = false
+
+# Set to true only when you mean to destroy everything, data bucket and images included
+# allow_destroy_with_data = false

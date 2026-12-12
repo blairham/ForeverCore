@@ -1,0 +1,21 @@
+# External access: kind maps host ports 1119/8081/8085 to these node ports (k8s/kind-cluster.yaml)
+apiVersion: v1
+kind: Service
+metadata:
+  name: bnetserver-ext
+spec:
+  type: NodePort
+  selector: { app: bnetserver }
+  ports:
+    - { name: bnet, port: 1119, targetPort: 1119, nodePort: 31119 }
+    - { name: login, port: 8081, targetPort: 8081, nodePort: 31081 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worldserver-ext
+spec:
+  type: NodePort
+  selector: { app: worldserver }
+  ports:
+    - { name: world, port: 8085, targetPort: 8085, nodePort: 31085 }

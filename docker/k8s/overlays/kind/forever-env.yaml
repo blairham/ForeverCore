@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forever-env
+data:
+  # Bots' chat and actions through the bot-bridge sidecar (see k8s/README.md)
+  BOT_BRIDGE: "1"
+  BOT_BRIDGE_URL: "http://host.lima.internal:11434/v1"
+  BOT_BRIDGE_MODEL: "forevercore-bots"

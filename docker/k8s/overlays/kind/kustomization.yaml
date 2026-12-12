@@ -1,0 +1,18 @@
+# Local kind cluster (k8s/kind-cluster.yaml): game data and certs are hostPath mounts of the Mac's folders, the game
+# ports are NodePorts that kind maps to 127.0.0.1, and the bots chat through the bot-bridge sidecar and the Mac's
+# Ollama. Renders the same objects as the former k8s/forever.yaml.
+#   kubectl --context kind-wow-forever apply -k k8s/overlays/kind
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: forever
+resources:
+  - ../../base
+  - bot-bridge-pvc.yaml
+  - nodeports.yaml
+patches:
+  - path: forever-env.yaml
+  # JSON patches (not strategic merge) so the volumes keep the order forever.yaml had
+  - path: worldserver.yaml
+    target: { kind: Deployment, name: worldserver }
+  - path: bnetserver.yaml
+    target: { kind: Deployment, name: bnetserver }
