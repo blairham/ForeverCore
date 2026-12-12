@@ -1,0 +1,5 @@
+# Build context is the repository root (see docker-compose.yml). Send the sources, not the history, and not docker/
+# (its two scripts come from the "docker" build context instead).
+.git
+build*/
+docker/

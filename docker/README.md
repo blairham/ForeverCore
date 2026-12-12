@@ -1,0 +1,86 @@
+# ForeverCore in Docker
+
+Runs this ForeverCore checkout as a server for the **WoW Forever client (Classic 1.60.1)**: MySQL, `worldserver`
+and `bnetserver` (Battle.net login over TLS), plus a one-shot extractor for the game data. The image is compiled
+from the sources in this repository, so what you run is exactly what is checked out.
+
+This is the `docker` branch of [blairham/ForeverCore](https://github.com/blairham/ForeverCore): ForeverCore's
+`forever` branch plus this folder. Everything Docker-specific lives in `docker/`, so merging `forever` back in never
+conflicts with it.
+
+The players' side (the launcher, and the account sign-up website that runs next to this server) is in
+[blairham/ForeverCoreClient](https://github.com/blairham/ForeverCoreClient).
+
+## Run the server
+
+You need a Linux server with **Docker** and Docker Compose, 8 GB of RAM to build (4 GB to run), about 20 GB of disk,
+and the game client (to extract its data). Everything runs from this folder:
+
+```sh
+git clone -b docker https://github.com/blairham/ForeverCore.git && cd ForeverCore/docker
+cp .env.example .env               # passwords, PUBLIC_ADDRESS (public IP or DNS name), WOW_DIR, CLIENT_BUILD
+./scripts/gen-certs.sh             # your own CA + server certificate (never share certs/ca/forever_root_ca.key)
+docker compose build               # compiles ForeverCore, takes a while
+docker compose run --rm extractor  # extracts the game data from your client into ./data
+docker compose up -d
+docker compose logs -f worldserver # the first start imports the database (a few minutes)
+```
+
+Cloning ForeverCore with `transfer.fsckObjects` on fails on a few old commits with malformed author lines; add
+`-c fetch.fsck.badName=ignore -c fetch.fsck.badEmail=ignore` to the clone if it does.
+
+### Ports
+
+Forward these ports to the server on your router / firewall (**TCP only**, no UDP needed):
+
+| Port | Service | What for |
+|---|---|---|
+| 1119 | bnetserver | Battle.net login (TLS) |
+| 8081 | bnetserver | login REST API (launcher login, game login ticket) |
+| 8085 | worldserver | the game itself, once in the realm |
+
+Never expose MySQL (3306) or SOAP (7878): they stay on the internal `forever` Docker network, which the
+ForeverCoreClient website joins.
+
+### Accounts from the console
+
+```sh
+docker compose attach worldserver   # leave with Ctrl+P, Ctrl+Q
+bnetaccount create mail@example.com Password
+```
+
+Or run the ForeverCoreClient website for open sign-up.
+
+### Other ways to host it
+
+- **Dokploy**: [DOKPLOY.md](DOKPLOY.md).
+- **Local Kubernetes (kind)**: [k8s/README.md](k8s/README.md).
+
+## Good to know
+
+- **Client builds**: set `CLIENT_BUILD` in `.env` to builds newer than the code knows (comma-separated); the build
+  number is in the client's `.build.info` (`1.60.1.<build>`).
+- **Config overrides**: `Key = Value` lines in `overrides/worldserver.conf` or `overrides/bnetserver.conf`.
+- **Update**: merge ForeverCore's `forever` branch into `docker`, then
+  `docker compose build && docker compose up -d`; new SQL updates are applied on start.
+- **Server fixes** go in the source tree as ordinary commits (`sql/custom/...`, `src/...`), not as patches.
+- **Packet logs**: `PACKET_LOG=1` in `.env`, then `scripts/pkt-dump.py` reads them.
+- The CascLib tweak in the `Dockerfile` lets the extractor read a client mounted read-only.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `Dockerfile` | Compiles worldserver, bnetserver and the extractors from the repository root; downloads the Forever database release. |
+| `docker-compose.yml`, `.env.example` | mysql, worldserver, bnetserver, extractor (profile `tools`). |
+| `entrypoint.sh` | Writes the configs from the environment at start, marks the realm online. |
+| `extract.sh` | Game data extraction (maps, vmaps, optional mmaps). |
+| `mysql-init/` | Creates the four databases and the TrinityCore user on the first MySQL start. |
+| `overrides/` | Your config overrides (`*.example` to start from). |
+| `scripts/` | `gen-certs.sh`, `upload-dokploy.sh`, `pkt-dump.py`. |
+| `k8s/` | kind cluster and manifests. |
+
+Never commit `certs/`, `.env` or passwords; `certs/ca/forever_root_ca.crt` is the only public part (the launcher
+needs it).
+
+Not affiliated with or endorsed by Blizzard Entertainment. You need your own access to the game.
