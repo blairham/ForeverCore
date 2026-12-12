@@ -1,6 +1,6 @@
 locals {
   name = var.cluster_name
-  tags = merge({ Project = "forever", ManagedBy = "terraform", Cluster = var.cluster_name }, var.tags)
+  tags = merge({ Project = "forever", Environment = var.environment, Platform = var.platform, ManagedBy = "terraform", Cluster = var.cluster_name }, var.tags)
 
   # Two AZs: the NLB gets one public subnet and one Elastic IP in each
   azs = slice(data.aws_availability_zones.available.names, 0, 2)

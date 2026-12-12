@@ -19,13 +19,27 @@ Controller chart 3.7.1, Kubernetes 1.37.
 
 ## What you need
 
-- An AWS CLI profile for your personal account with admin rights (`aws sts get-caller-identity --profile <p>`), and
+- An AWS CLI profile with admin rights in the target account (`aws sts get-caller-identity --profile <p>`), and
   the AWS CLI v2 on the machine running terraform: the kubernetes and helm providers get their cluster token from
   `aws eks get-token` with that profile.
 - Terraform ≥ 1.10, kubectl.
 - Optional: a domain whose Route 53 hosted zone is in this account (for `game.<domain>` and HTTPS on the website).
   Without one, the realm uses an Elastic IP and the website has no certificate (its Ingress needs one: run it on
   HTTP by removing the certificate and redirect annotations, or skip the website on EKS).
+
+
+### Before the first apply
+
+Check the target account read-only first:
+
+- **Elastic IP quota:** this stack needs 3 in the region (2 for the game NLB, 1 for the NAT gateway). Compare
+  `aws ec2 describe-addresses` with the quota (Service Quotas, EC2, "EC2-VPC Elastic IPs", L-0263D0A3) and request an
+  increase first if needed.
+- **GitHub OIDC provider:** `create_github_oidc_provider` defaults to false and looks the existing one up
+  (`aws iam list-open-id-connect-providers`); set it true only in an account that has none.
+- **Network:** the VPC is 10.40.0.0/16; make sure it doesn't overlap a VPC you may peer with.
+- **Tags:** `environment` and `platform` (defaults `dev`, `games`) plus Project / ManagedBy / Cluster, for cost reports.
+- **Trust:** the GitHub role lets Actions in `github_repositories` push to this stack's three ECR repositories only.
 
 ## Bring-up
 

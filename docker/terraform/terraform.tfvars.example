@@ -1,5 +1,12 @@
 # cp terraform.tfvars.example terraform.tfvars (git-ignored), then terraform init && terraform apply
-aws_profile = "personal" # your AWS CLI profile for the personal account
+aws_profile = "my-profile" # the AWS CLI profile of the target account (~/.aws/config)
+
+# Tags follow the account's convention; these are the defaults
+# environment = "dev"
+# platform    = "games"
+
+# Looks up the account's existing GitHub OIDC provider; true only for an account that has none
+# create_github_oidc_provider = false
 
 # region             = "us-east-1"
 # cluster_name       = "forever"

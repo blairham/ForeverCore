@@ -1,5 +1,5 @@
 variable "aws_profile" {
-  description = "AWS CLI profile of the personal account to deploy into (~/.aws/config). Also used for the cluster tokens."
+  description = "AWS CLI profile of the account to deploy into (~/.aws/config). Also used for the cluster tokens."
   type        = string
 }
 
@@ -76,9 +76,9 @@ variable "github_repositories" {
 }
 
 variable "create_github_oidc_provider" {
-  description = "Create the account's GitHub Actions OIDC provider (token.actions.githubusercontent.com). Set false if the account already has one; it is then looked up."
+  description = "Create the account's GitHub Actions OIDC provider (token.actions.githubusercontent.com). False (default) looks up the existing one: accounts that already use GitHub Actions usually have it, and an account holds only one per URL. True only for an account without one."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "mysql_snapshot_retention" {
@@ -91,6 +91,18 @@ variable "allow_destroy_with_data" {
   description = "Let terraform destroy delete a non-empty data bucket and ECR repositories with images in them. Leave false until you mean to tear everything down."
   type        = bool
   default     = false
+}
+
+variable "environment" {
+  description = "Environment tag (resources are tagged Project / Environment / ManagedBy / Platform / Cluster)."
+  type        = string
+  default     = "dev"
+}
+
+variable "platform" {
+  description = "Platform tag: groups this stack in cost reports."
+  type        = string
+  default     = "games"
 }
 
 variable "tags" {
