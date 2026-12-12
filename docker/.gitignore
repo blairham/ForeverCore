@@ -1,0 +1,8 @@
+.env
+data/*
+!data/.gitkeep
+certs/*
+!certs/.gitkeep
+overrides/*.conf
+!overrides/*.example
+backups/

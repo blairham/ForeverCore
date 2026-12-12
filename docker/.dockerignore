@@ -1,0 +1,4 @@
+# Build context "docker" (see Dockerfile): only the two scripts the image needs. Never certs/ or data/.
+*
+!entrypoint.sh
+!extract.sh
