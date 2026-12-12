@@ -67,3 +67,18 @@ output "eks_params_env" {
     DATA_BUCKET=${aws_s3_bucket.data.id}
   EOT
 }
+
+output "launcher_downloads_bucket" {
+  description = "Bucket for the launcher downloads (upload to its launchers/ prefix); empty unless enable_launcher_downloads."
+  value       = var.enable_launcher_downloads ? aws_s3_bucket.downloads[0].bucket : ""
+}
+
+output "launcher_downloads_domain" {
+  description = "CloudFront domain serving the launcher downloads: https://<this>/launchers/<file>; empty unless enable_launcher_downloads."
+  value       = var.enable_launcher_downloads ? aws_cloudfront_distribution.downloads[0].domain_name : ""
+}
+
+output "db_endpoint" {
+  description = "RDS MySQL host name (DB_HOST in forever-env); empty unless enable_rds."
+  value       = var.enable_rds ? aws_db_instance.mysql[0].address : ""
+}

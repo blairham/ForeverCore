@@ -81,6 +81,55 @@ variable "create_github_oidc_provider" {
   default     = false
 }
 
+variable "manage_bucket_public_access_block" {
+  description = "Set the data bucket's own S3 Block Public Access. False where an organization policy (SCP) denies s3:PutBucketPublicAccessBlock and the account-level Block Public Access is on (check with aws s3control get-public-access-block)."
+  type        = bool
+  default     = true
+}
+
+variable "enable_launcher_downloads" {
+  description = "Create a private S3 bucket for the launcher downloads, served over HTTPS by a CloudFront distribution (downloads.tf). The website's LAUNCHER_*_URL then point at https://<launcher_downloads_domain>/launchers/<file>."
+  type        = bool
+  default     = false
+}
+
+variable "enable_rds" {
+  description = "Run MySQL on RDS (rds.tf) instead of the in-cluster StatefulSet. Needs db_master_password."
+  type        = bool
+  default     = false
+}
+
+variable "db_master_password" {
+  description = "RDS master (admin) password, for the one-off database setup only. Pass it as TF_VAR_db_master_password, never in a file in git."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "db_instance_class" {
+  description = "RDS instance class. db.t4g.medium: 2 vCPU, 4 GiB (the in-cluster MySQL used ~1 GB with a 512 MB buffer pool)."
+  type        = string
+  default     = "db.t4g.medium"
+}
+
+variable "db_engine_version" {
+  description = "RDS MySQL version (8.4 LTS; 8.0 is past standard support and bills Extended Support)."
+  type        = string
+  default     = "8.4"
+}
+
+variable "db_storage_gb" {
+  description = "RDS gp3 storage in GB (autoscaling up to 5x)."
+  type        = number
+  default     = 20
+}
+
+variable "db_backup_retention_days" {
+  description = "RDS automated backup retention (point-in-time restore window), in days."
+  type        = number
+  default     = 7
+}
+
 variable "mysql_snapshot_retention" {
   description = "Daily EBS snapshots of the MySQL volume to keep (Data Lifecycle Manager)."
   type        = number

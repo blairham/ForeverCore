@@ -8,7 +8,11 @@ resource "aws_s3_bucket" "data" {
   force_destroy = var.allow_destroy_with_data
 }
 
+# Skipped with manage_bucket_public_access_block = false where an organization policy denies setting it per bucket and
+# the account-level block already covers every bucket.
 resource "aws_s3_bucket_public_access_block" "data" {
+  count = var.manage_bucket_public_access_block ? 1 : 0
+
   bucket = aws_s3_bucket.data.id
 
   block_public_acls       = true
