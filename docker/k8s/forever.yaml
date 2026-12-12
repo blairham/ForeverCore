@@ -12,6 +12,11 @@ data:
   REALM_LOCAL_ADDRESS: "127.0.0.1"
   REALM_LOCAL_SUBNET_MASK: "255.255.255.0"
   MMAP_PATHFINDING: "0"
+  # Bots' chat and actions through the bot-bridge sidecar (see k8s/README.md)
+  BOT_BRIDGE: "1"
+  BOT_SWEARING: "0"
+  BOT_BRIDGE_URL: "http://host.lima.internal:11434/v1"
+  BOT_BRIDGE_MODEL: "forevercore-bots"
 ---
 # ---------------- MySQL ----------------
 apiVersion: v1
@@ -103,10 +108,29 @@ spec:
             - { name: data, mountPath: /opt/trinitycore/data, readOnly: true }
             - { name: overrides, mountPath: /opt/trinitycore/overrides, readOnly: true }
             - { name: logs, mountPath: /opt/trinitycore/logs }
+            - { name: bridge, mountPath: /opt/trinitycore/bridge }
+        # Bot chat: reads the worldserver's bridge folder and asks the model on the Mac's Ollama (the launcher's Bots
+        # tab). host.lima.internal reaches the Mac's 127.0.0.1 from colima. Without a model, bots use fixed lines.
+        - name: bot-bridge
+          image: forever-bot-bridge:latest
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ configMapRef: { name: forever-env } }]
+          args: ["/bridge", "--url", "$(BOT_BRIDGE_URL)", "--model", "$(BOT_BRIDGE_MODEL)"]
+          volumeMounts:
+            - { name: bridge, mountPath: /bridge }
       volumes:
         - { name: data, hostPath: { path: /forever/data, type: Directory } }
         - { name: overrides, configMap: { name: overrides } }
         - { name: logs, emptyDir: {} }
+        - { name: bridge, persistentVolumeClaim: { claimName: bot-bridge } }
+---
+# The bot bridge's exchange folder and each bot's persona and memories (minds/), kept across restarts
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: bot-bridge, namespace: forever }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
 ---
 # ---------------- bnetserver ----------------
 apiVersion: v1

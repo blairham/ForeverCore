@@ -4,9 +4,9 @@ Runs this ForeverCore checkout as a server for the **WoW Forever client (Classic
 and `bnetserver` (Battle.net login over TLS), plus a one-shot extractor for the game data. The image is compiled
 from the sources in this repository, so what you run is exactly what is checked out.
 
-This is the `docker` branch of [blairham/ForeverCore](https://github.com/blairham/ForeverCore): ForeverCore's
-`forever` branch plus this folder. Everything Docker-specific lives in `docker/`, so merging `forever` back in never
-conflicts with it.
+This is the `docker` branch of [blairham/ForeverCore](https://github.com/blairham/ForeverCore): Karrz1's
+`forever-bots` branch (ForeverCore `forever` plus the PlayerbotV2 bots) plus this folder. Everything Docker-specific
+lives in `docker/`, so merging `forever-bots` back in never conflicts with it.
 
 The players' side (the launcher, and the account sign-up website that runs next to this server) is in
 [blairham/ForeverCoreClient](https://github.com/blairham/ForeverCoreClient).
@@ -56,12 +56,33 @@ Or run the ForeverCoreClient website for open sign-up.
 - **Dokploy**: [DOKPLOY.md](DOKPLOY.md).
 - **Local Kubernetes (kind)**: [k8s/README.md](k8s/README.md).
 
+## Bots
+
+The image builds the PlayerbotV2 bots into worldserver (`BOTS=1`, the default; `BOTS=0` for the plain server). Their
+defaults come from `zz-forever-bots.conf` (about 220 roaming bots, auction house bot, bot raid tactics); every key is
+documented in `src/modules/PlayerbotV2/conf/playerbot.conf.dist`. Change them with `Key = Value` lines in
+`overrides/worldserver.conf`, which the entrypoint loads after the bots' file (e.g. `Playerbot.World.MaxBots = 100`
+on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
+
+- **Shared database**: `mysql-init` creates `playerbot`; the worldserver imports its schema and data on the first start.
+  On a MySQL volume created before the bots, create it once as root:
+  `CREATE DATABASE playerbot; GRANT ALL ON playerbot.* TO 'trinity'@'%';`
+- **Commanding bots** (`/fb` window, `.bot` commands) needs a GM account: in the worldserver console,
+  `account set gmlevel <account> 3 -1`. Hired bots (Sellsword Captains beside innkeepers) work for everyone.
+- **Add-ons**: players need `ForeverBots` (and its companions) in `_forever_/Interface/AddOns`; the image carries the
+  matching ones in `/opt/trinitycore/addons`.
+- **Bot chat** (`BOT_BRIDGE=1`, the default): the `bot-bridge` service runs Karrz1's bot bridge
+  (`src/modules/PlayerbotV2/BOT_BRIDGE.md`): players talk to bots and bots answer and act through a language model on an
+  OpenAI-style service, `BOT_BRIDGE_URL` with model `BOT_BRIDGE_MODEL` (default: Ollama on the Docker host, model
+  `forevercore-bots`, which the ForeverCoreClient launcher's Bots tab sets up). Without a reachable model the bots
+  answer with fixed lines. `BOT_SWEARING=1` lets them swear (rude words only).
+
 ## Good to know
 
 - **Client builds**: set `CLIENT_BUILD` in `.env` to builds newer than the code knows (comma-separated); the build
   number is in the client's `.build.info` (`1.60.1.<build>`).
 - **Config overrides**: `Key = Value` lines in `overrides/worldserver.conf` or `overrides/bnetserver.conf`.
-- **Update**: merge ForeverCore's `forever` branch into `docker`, then
+- **Update**: merge Karrz1's `forever-bots` branch into `docker`, then
   `docker compose build && docker compose up -d`; new SQL updates are applied on start.
 - **Server fixes** go in the source tree as ordinary commits (`sql/custom/...`, `src/...`), not as patches.
 - **Packet logs**: `PACKET_LOG=1` in `.env`, then `scripts/pkt-dump.py` reads them.

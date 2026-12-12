@@ -1,0 +1,2146 @@
+#include "AddonControl.h"
+
+#include "Bot/SelfControl.h"
+#include "Session/SelfBotController.h"
+#include "Bot/BotAI.h"
+#include "Bot/BotCommandParser.h"
+#include "Bot/BotPersonality.h"
+#include "Bot/BotRegistry.h"
+#include "Bot/BotRng.h"
+#include "Bot/BotSnapshot.h"
+#include "Bot/BotTypes.h"
+#include "Threading/TickScheduler.h"
+#include "Diagnostics/PerfCounters.h"
+#include "Creator/BotCreatorService.h"
+#include "Creator/CreatorProfessions.h"
+#include "Bot/ClassTables.h"   // IsVanillaRealm: which professions the Creator offers
+#include "Fleet/BotCharacterFactory.h"
+#include "Fleet/OwnerRegistry.h"
+#include "Fleet/BotIdentityRegistry.h"
+#include "Fleet/BotPopulationManager.h"
+#include "Fleet/BotSize.h"
+#include "HireHooks.h"
+#include "LfgBotFill.h"
+#include "Services.h"
+#include "Session/BotSessionMgr.h"
+#include "Session/HumanLogin.h"
+#include "Fleet/BotAccountMgr.h"
+#include "Threading/SnapshotPublisher.h"
+#include "Util/ConfigReader.h"
+
+#include "Bag.h"
+#include "CharacterCache.h"
+#include "Chat.h"
+#include "ChatPackets.h"
+#include "DatabaseEnv.h"
+#include "DB2Stores.h"
+#include "GameTime.h"
+#include "Item.h"
+#include "MotionMaster.h"
+#include "Group.h"
+#include "Language.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "ObjectGuid.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "QuestDef.h"
+#include "RBAC.h"
+#include "World.h"
+#include "WorldSession.h"
+#include "TradeData.h"
+#include "TradePackets.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string_view>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace Playerbot::V2::AddonControl {
+
+namespace {
+
+// ----------------------------------------------------------------------------
+// Atomic sequence number for server-pushed frames. Distinct from client seq
+// since the two streams interleave on the same envelope shape; collisions
+// would confuse the LUA assembler.
+// ----------------------------------------------------------------------------
+std::atomic<uint32_t> g_server_seq{0x80000000u};
+
+uint32_t NextServerSeq()
+{
+    uint32_t v = g_server_seq.fetch_add(1, std::memory_order_relaxed);
+    if (v == 0) v = g_server_seq.fetch_add(1, std::memory_order_relaxed);
+    return v;
+}
+
+// ----------------------------------------------------------------------------
+// Per-account reassembly state. Keys by accountId so a player switching
+// between alts on the same session inherits in-flight buffers naturally
+// (though the addon resets on /reload, this almost never matters).
+// ----------------------------------------------------------------------------
+struct ReassemblyKey { uint32 account_id; uint32 seq; };
+struct ReassemblyKeyHash {
+    size_t operator()(ReassemblyKey const& k) const noexcept
+    {
+        return (size_t(k.account_id) * 2654435761u) ^ size_t(k.seq);
+    }
+};
+inline bool operator==(ReassemblyKey const& a, ReassemblyKey const& b)
+{
+    return a.account_id == b.account_id && a.seq == b.seq;
+}
+
+struct PartialFrame
+{
+    uint32           total = 0;
+    std::string      mtype;
+    std::vector<std::string> parts;     // 1-based index storage [parts[0] unused]
+    size_t           received = 0;
+    uint32_t         deadline_unix = 0; // wall-clock unix sec when we drop
+};
+
+std::mutex                                                              g_rx_mtx;
+std::unordered_map<ReassemblyKey, PartialFrame, ReassemblyKeyHash>      g_rx;
+
+// Reap stale reassembly buffers. Called opportunistically on each inbound
+// frame so we don't need a dedicated reaper thread for a low-volume buffer.
+void ReapStaleReassemblies_locked()
+{
+    const uint32_t now = uint32_t(std::time(nullptr));
+    for (auto it = g_rx.begin(); it != g_rx.end(); )
+    {
+        if (it->second.deadline_unix && now > it->second.deadline_unix)
+            it = g_rx.erase(it);
+        else
+            ++it;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Escape / unescape — mirror Comms.lua exactly. `|` -> "\p", `\` -> "\\".
+// ----------------------------------------------------------------------------
+std::string Escape(std::string_view s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s)
+    {
+        if (c == '\\') out.append("\\\\");
+        else if (c == '|') out.append("\\p");
+        else out.push_back(c);
+    }
+    return out;
+}
+
+std::string Unescape(std::string_view s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i)
+    {
+        char c = s[i];
+        if (c == '\\' && i + 1 < s.size())
+        {
+            char nx = s[i + 1];
+            if      (nx == 'p')  { out.push_back('|');  i++; }
+            else if (nx == '\\') { out.push_back('\\'); i++; }
+            else                 { out.push_back(nx);   i++; }
+        }
+        else
+        {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+// Split on UNESCAPED pipes — escape sequences contain `\\p` which must not
+// be treated as a separator. The LUA splitPipes does the same dance.
+std::vector<std::string> SplitPipes(std::string_view s)
+{
+    std::vector<std::string> out;
+    out.reserve(8);
+    size_t start = 0;
+    for (size_t i = 0; i < s.size(); )
+    {
+        if (s[i] == '\\' && i + 1 < s.size())
+        {
+            i += 2;
+        }
+        else if (s[i] == '|')
+        {
+            out.push_back(Unescape(s.substr(start, i - start)));
+            start = i + 1;
+            ++i;
+        }
+        else
+        {
+            ++i;
+        }
+    }
+    out.push_back(Unescape(s.substr(start)));
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// Send path. Build a CHAT_MSG_WHISPER addon packet from the player to
+// themselves and ship it down their session — the LUA CHAT_MSG_ADDON event
+// fires on receipt and the addon's OnAddonMsg dispatches by prefix.
+// ----------------------------------------------------------------------------
+// Accounts whose client asked for its answers as system messages (PING "sys"): the Classic 1.60 client
+// (70658, 2026-10-28) never raised CHAT_MSG_ADDON for these self-whispers, so /fb ping timed out although
+// the request arrived. The ForeverBots add-on hides system lines that start with kSysMarker.
+std::mutex g_sys_mtx;
+std::unordered_set<uint32> g_sys_reply;
+constexpr char const* kSysMarker = "PBC~";
+
+bool SysReply(uint32 account)
+{
+    std::lock_guard lk(g_sys_mtx);
+    return g_sys_reply.count(account) != 0;
+}
+
+void SendAddonRaw(WorldSession* sess, std::string const& body)
+{
+    if (!sess) return;
+    Player* p = sess->GetPlayer();
+    if (!p) return;
+    if (SysReply(sess->GetAccountId()) || body.find("|1|1|BOT_TRADE_RESP|") != std::string::npos)
+    {
+        WorldPackets::Chat::Chat sys;
+        sys.Initialize(CHAT_MSG_SYSTEM, LANG_UNIVERSAL, nullptr, nullptr, std::string(kSysMarker) + body);
+        sess->SendPacket(sys.Write());
+        return;
+    }
+    WorldPackets::Chat::Chat packet;
+    // sender == receiver — Blizz client routes self-addressed WHISPER addon
+    // messages straight into the CHAT_MSG_ADDON event handler. No real
+    // recipient required, so PBCFLEET (a fake name) just works.
+    packet.Initialize(CHAT_MSG_WHISPER, LANG_ADDON, p, p, body, 0, "",
+                      DEFAULT_LOCALE, std::string(kPrefix));
+    sess->SendPacket(packet.Write());
+}
+
+// Chunk a logical payload into 240-byte frames and ship each as a separate
+// addon-whisper. The wire envelope is "v|seqHex|idx|tot|MTYPE|payload";
+// caller supplies the body, we attach the envelope + chunking.
+void SendFrame(WorldSession* sess, uint32_t seq, std::string_view mtype,
+               std::string const& body)
+{
+    if (!sess) return;
+    const size_t n = body.size();
+    const size_t total = (n + kMaxChunkBytes - 1) / std::max<size_t>(kMaxChunkBytes, 1);
+    const size_t chunks = std::max<size_t>(total, 1);
+    for (size_t i = 0; i < chunks; ++i)
+    {
+        const size_t off = i * kMaxChunkBytes;
+        const size_t len = std::min(kMaxChunkBytes, n - off);
+        std::string frame;
+        frame.reserve(40 + len);
+        char head[80];
+        std::snprintf(head, sizeof(head), "%s|%08x|%zu|%zu|",
+                      kProtoVersion, seq, i + 1, chunks);
+        frame.append(head);
+        frame.append(mtype);
+        frame.push_back('|');
+        frame.append(body, off, len);
+        SendAddonRaw(sess, frame);
+    }
+}
+
+// Convenience: build a pipe-joined body from already-escaped fields, then
+// ship via SendFrame. Callers pass pre-escaped strings; SendFields does NOT
+// re-escape (callers control which fields are user-controlled).
+void SendFields(WorldSession* sess, uint32_t seq, std::string_view mtype,
+                std::vector<std::string> const& escapedFields)
+{
+    std::string body;
+    for (size_t i = 0; i < escapedFields.size(); ++i)
+    {
+        if (i) body.push_back('|');
+        body.append(escapedFields[i]);
+    }
+    SendFrame(sess, seq, mtype, body);
+}
+
+// EVENT_PUSH helper for soft errors back to the client. Severity is one of
+// "info"/"warn"/"error"; the LUA debug panel filters on this.
+void PushEvent(WorldSession* sess, std::string_view severity,
+               std::string_view bot_guid, std::string_view event,
+               std::string_view detail)
+{
+    if (!sess) return;
+    std::vector<std::string> fields = {
+        Escape(severity), Escape(bot_guid), Escape(event), Escape(detail),
+    };
+    SendFields(sess, NextServerSeq(), "EVENT_PUSH", fields);
+}
+
+// ----------------------------------------------------------------------------
+// Helpers — class / race / role token lookups so the LUA RAID_CLASS_COLORS
+// table lights up properly.
+// ----------------------------------------------------------------------------
+char const* ClassToken(uint8 cls)
+{
+    switch (cls)
+    {
+        case  1: return "WARRIOR";
+        case  2: return "PALADIN";
+        case  3: return "HUNTER";
+        case  4: return "ROGUE";
+        case  5: return "PRIEST";
+        case  6: return "DEATHKNIGHT";
+        case  7: return "SHAMAN";
+        case  8: return "MAGE";
+        case  9: return "WARLOCK";
+        case 10: return "MONK";
+        case 11: return "DRUID";
+        case 12: return "DEMONHUNTER";
+        case 13: return "EVOKER";
+        default: return "UNKNOWN";
+    }
+}
+
+char const* RaceToken(uint8 race)
+{
+    switch (race)
+    {
+        case  1: return "HUMAN";
+        case  2: return "ORC";
+        case  3: return "DWARF";
+        case  4: return "NIGHTELF";
+        case  5: return "UNDEAD";
+        case  6: return "TAUREN";
+        case  7: return "GNOME";
+        case  8: return "TROLL";
+        case  9: return "GOBLIN";
+        case 10: return "BLOODELF";
+        case 11: return "DRAENEI";
+        case 22: return "WORGEN";
+        case 24: return "PANDAREN";
+        case 25: return "PANDAREN_A";
+        case 26: return "PANDAREN_H";
+        case 27: return "NIGHTBORNE";
+        case 28: return "HIGHMOUNTAINTAUREN";
+        case 29: return "VOIDELF";
+        case 30: return "LIGHTFORGEDDRAENEI";
+        case 31: return "ZANDALARITROLL";
+        case 32: return "KULTIRAN";
+        case 34: return "DARKIRONDWARF";
+        case 35: return "VULPERA";
+        case 36: return "MAGHARORC";
+        case 37: return "MECHAGNOME";
+        case 52: return "DRACTHYR";
+        case 70: return "DRACTHYR_H";
+        default: return "UNKNOWN";
+    }
+}
+
+// Role enum -> uppercase token. We use the snapshot's stored Role rather
+// than re-deriving from cls/spec — Role::Tank/Healer/Dps were already
+// resolved upstream and may include manual overrides.
+char const* RoleToken(uint8_t role)
+{
+    switch (role)
+    {
+        case 1:  return "TANK";
+        case 2:  return "HEALER";
+        case 3:  return "DPS";
+        default: return "UNKNOWN";
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Stats. Walks the registry once + samples PerfCounters. Cheap enough to
+// run on demand without a cache.
+// ----------------------------------------------------------------------------
+void HandleStatsReq(uint32 client_seq, WorldSession* sess)
+{
+    if (!Services::Initialized())
+    {
+        SendFields(sess, client_seq, "STATS_RESP",
+                   {"0","0","0","0","0","0","0","0","0",""});
+        return;
+    }
+
+    size_t total = 0, online = 0, tanks = 0, healers = 0, dps = 0, wedged = 0;
+    Services::Registry().for_each(
+        [&](BotId id, BotRegistryEntry const& e)
+        {
+            ++total;
+            if (!e.ai) return;
+            Player const* p = ObjectAccessor::FindConnectedPlayer(
+                ObjectGuid::Create<HighGuid::Player>(uint64(id)));
+            if (p) ++online;
+
+            // Class+spec-derived role lives in group.my_role — populated
+            // by BotSnapshotBuilder on every snapshot (infer_role via
+            // IsTankSpec / IsHealerSpec). NOTE: do NOT use bg.bg_role
+            // here; that's a BG-slot assignment (Attacker / Defender /
+            // Roamer / Healer) which is zero/Free outside BGs and would
+            // tag the entire fleet as DPS.
+            if (auto snap = Services::Snapshots().latest(id))
+            {
+                switch (snap->group.my_role)
+                {
+                    case Role::Tank:   ++tanks;   break;
+                    case Role::Healer: ++healers; break;
+                    case Role::Dps:    ++dps;     break;
+                    default:           ++dps;    break;  // Unknown → DPS bucket
+                }
+            }
+            else
+            {
+                ++dps;
+            }
+        });
+
+    auto perf = Services::Perf().snapshot();
+
+    // Rolling intents/sec: compute the delta between this snapshot and the
+    // previous one rather than total-over-uptime (which converges on the
+    // long-run average and looks "stuck near 0" on small fleets). Cached
+    // per-server, single-writer access from the world thread (this handler
+    // runs from PlayerScript::OnChat → world tick), so a plain static is
+    // race-free for our cadence.
+    static uint64_t s_prev_intents = 0;
+    static uint32_t s_prev_ms      = 0;
+    const uint32_t now_ms = GameTime::GetGameTimeMS();
+    uint64_t ips = 0;
+    if (s_prev_ms != 0 && now_ms > s_prev_ms)
+    {
+        const uint32_t dt_ms = now_ms - s_prev_ms;
+        if (dt_ms >= 250 && perf.intents_emitted_total >= s_prev_intents)
+        {
+            const uint64_t d_intents = perf.intents_emitted_total - s_prev_intents;
+            ips = (d_intents * 1000ull) / dt_ms;
+        }
+    }
+    s_prev_intents = perf.intents_emitted_total;
+    s_prev_ms      = now_ms;
+
+    // Tick budget: 333ms is the practical world-tick threshold — under
+    // that, server time is "fine" (3+ Hz world update, no perceptible
+    // lag for movement/spell packets). Above 333ms, players notice.
+    // CONFIG_INTERVAL_MAPUPDATE (default 10ms) is the *map* tick interval
+    // — way too small as a budget, made the dashboard show 1310% on a
+    // healthy 131ms world tick.
+    constexpr uint32 kWorldTickBudgetMs = 333u;
+    const uint32 budget_ms = kWorldTickBudgetMs;
+    uint32 used_ms = uint32(perf.world_p99.count());
+    if (used_ms == 0)
+        used_ms = uint32(perf.world_p50.count());
+
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+        "%zu|%zu|%zu|%zu|%zu|%llu|%u|%u|%zu|",
+        total, online, tanks, healers, dps,
+        (unsigned long long)ips, budget_ms, used_ms, wedged);
+    SendFrame(sess, client_seq, "STATS_RESP", buf);
+}
+
+// ----------------------------------------------------------------------------
+// Roster. Walks bots owned by the sender's account, emits one
+// comma-delimited record per bot inside the pipe-delimited frame.
+// ----------------------------------------------------------------------------
+void HandleRosterReq(uint32 client_seq, WorldSession* sess, uint32 flags)
+{
+    if (!Services::Initialized())
+    {
+        SendFields(sess, client_seq, "ROSTER_RESP", {"0"});
+        return;
+    }
+    const bool include_offline = (flags & 1u) != 0u;
+
+    const uint32 acct = sess->GetAccountId();
+    auto owned = Services::Owners().BotsOwnedBy(acct);
+
+    Player* owner = sess->GetPlayer();
+    const float ox = owner ? owner->GetPositionX() : 0.f;
+    const float oy = owner ? owner->GetPositionY() : 0.f;
+    const float oz = owner ? owner->GetPositionZ() : 0.f;
+    const uint32 omap = owner ? owner->GetMapId() : 0u;
+
+    std::vector<std::string> records;
+    records.reserve(owned.size());
+
+    for (BotId id : owned)
+    {
+        ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(uint64(id));
+        Player const* p = ObjectAccessor::FindConnectedPlayer(guid);
+        const bool online = (p != nullptr);
+        if (!online && !include_offline) continue;
+
+        // Headless = driven by one of OUR BotSessions. False for the
+        // owner's own self-bot logic character (real client session) — the
+        // addon must NOT offer "Logout" for those rows.
+        const bool headless = Services::SessionMgr().IsHeadless(guid);
+
+        // Pull what we can from CharacterCache (works offline too).
+        CharacterCacheEntry const* cc = sCharacterCache->GetCharacterCacheByGuid(guid);
+        if (!cc) continue;
+
+        // Snapshot for live fields (intent / last rule / hp / mana).
+        std::string intent_name = "-";
+        std::string last_rule   = "-";
+        int hp_pct = 0, mana_pct = 0;
+        int dist_m = -1;
+        std::string zone_name = "-";
+        uint8_t role = 0;
+        uint32 spec_id = 0;
+
+        if (auto snap = Services::Snapshots().latest(id))
+        {
+            spec_id = snap->identity.spec;
+            hp_pct = snap->vitals.max_hp > 0
+                ? int((100.0 * snap->vitals.hp) / snap->vitals.max_hp) : 0;
+            const int32 mana_cur = snap->vitals.power[0];
+            const int32 mana_max = snap->vitals.max_power[0];
+            mana_pct = mana_max > 0 ? int((100.0 * mana_cur) / mana_max) : 0;
+            if (snap->position.map_id == omap && online && p)
+            {
+                const float dx = snap->position.x - ox;
+                const float dy = snap->position.y - oy;
+                const float dz = snap->position.z - oz;
+                dist_m = int(std::sqrt(dx*dx + dy*dy + dz*dz));
+            }
+            // Class+spec-derived role from group.my_role — populated on
+            // every snapshot. bg.bg_role is a BG-slot assignment (and
+            // zero outside BGs); using it here tagged the whole fleet
+            // as DPS in the roster.
+            switch (snap->group.my_role)
+            {
+                case Role::Tank:   role = 1; break;
+                case Role::Healer: role = 2; break;
+                case Role::Dps:    role = 3; break;
+                default:           role = 3; break;
+            }
+        }
+
+        // Look up the current intent + last rule directly from the bot logic.
+        // BotAI's last_rule_fired() is char const* to a string literal —
+        // safe to read from any thread for diagnostics.
+        BotAI* ai = Services::Registry().ai(id);
+        if (ai && ai->last_rule_fired())
+            last_rule = ai->last_rule_fired();
+        if (auto* iq = Services::Registry().intents(id))
+        {
+            (void)iq; // current_intent_name not exposed; left as "-".
+        }
+
+        // On the owner's saved roster (`.bot save`), and in the owner's group now: the ForeverBots roster window.
+        const bool saved = owner && Services::Owners().SavedBy(id, owner->GetGUID().GetCounter());
+        Group const* owner_group = owner ? owner->GetGroup() : nullptr;
+        const bool grouped = online && owner_group && owner_group->IsMember(guid);
+
+        // Build comma-delimited record. Bot names cannot contain commas.
+        // Escape happens at the OUTER pipe-field boundary, not here.
+        // Field 16 (`headless`) was appended 2026-06-12 for the addon's
+        // Log In / Logout actions — positional append keeps old addon
+        // builds decoding fields 1-15 unchanged. Fields 17-19 (saved,
+        // grouped, spec id) were appended the same way for ForeverBots.
+        char rec[512];
+        std::snprintf(rec, sizeof(rec),
+            "%u,%s,%u,%s,%s,%s,%s,%s,%d,%d,%d,%s,%s,%u,%s,%s,%s,%s,%u",
+            unsigned(id),
+            cc->Name.c_str(),
+            unsigned(cc->Level),
+            ClassToken(cc->Class),
+            RaceToken(cc->Race),
+            RoleToken(role),
+            zone_name.c_str(),
+            online ? "1" : "0",
+            hp_pct, mana_pct, dist_m,
+            intent_name.c_str(),
+            last_rule.c_str(),
+            /*groupId*/ 0u,
+            /*spec*/ "-",
+            headless ? "1" : "0",
+            saved ? "1" : "0",
+            grouped ? "1" : "0",
+            unsigned(spec_id));
+        records.push_back(Escape(rec));
+    }
+
+    // Frame: <count>|<rec1>|<rec2>|...
+    std::vector<std::string> fields;
+    fields.reserve(records.size() + 1);
+    fields.push_back(std::to_string(records.size()));
+    for (auto& r : records) fields.push_back(std::move(r));
+    SendFields(sess, client_seq, "ROSTER_RESP", fields);
+}
+
+// ----------------------------------------------------------------------------
+// Bot detail — deeper dump for the single bot the user selected in the UI.
+// ----------------------------------------------------------------------------
+void HandleBotDetailReq(uint32 client_seq, WorldSession* sess, uint32 guidLow)
+{
+    if (!Services::Initialized() || guidLow == 0)
+    {
+        SendFields(sess, client_seq, "BOT_DETAIL_RESP", {"0"});
+        return;
+    }
+    // Ownership check.
+    const uint32 acct = sess->GetAccountId();
+    OwnerBinding ob = Services::Owners().GetOwner(BotId(guidLow));
+    if (ob.account_id != acct)
+    {
+        PushEvent(sess, "error", std::to_string(guidLow), "auth", "not your bot");
+        return;
+    }
+
+    ObjectGuid bot_guid = ObjectGuid::Create<HighGuid::Player>(uint64(guidLow));
+    CharacterCacheEntry const* cc = sCharacterCache->GetCharacterCacheByGuid(bot_guid);
+    if (!cc)
+    {
+        SendFields(sess, client_seq, "BOT_DETAIL_RESP",
+                   {std::to_string(guidLow)});
+        return;
+    }
+
+    std::vector<std::string> fields;
+    fields.push_back(std::to_string(guidLow));   // positional guidLow
+
+    auto kv = [&](char const* k, std::string const& v)
+    {
+        std::string s = k; s += "="; s += v;
+        fields.push_back(Escape(s));
+    };
+    auto kvi = [&](char const* k, long long v)
+    {
+        kv(k, std::to_string(v));
+    };
+
+    kv ("name",  cc->Name);
+    kvi("level", cc->Level);
+    kv ("class", ClassToken(cc->Class));
+    kv ("race",  RaceToken(cc->Race));
+
+    if (auto snap = Services::Snapshots().latest(BotId(guidLow)))
+    {
+        kvi("hp",       snap->vitals.hp);
+        kvi("hp_max",   snap->vitals.max_hp);
+        kvi("mana",     snap->vitals.power[0]);
+        kvi("mana_max", snap->vitals.max_power[0]);
+        kvi("map",      snap->position.map_id);
+        kv ("pos_x",    std::to_string(snap->position.x));
+        kv ("pos_y",    std::to_string(snap->position.y));
+        kv ("pos_z",    std::to_string(snap->position.z));
+
+        // Zone/area from AreaState (REFACTOR_2 sub-struct). The addon
+        // resolves these IDs to names via GetMapNameByID / GetAreaName
+        // on the client side; raw IDs over the wire keep the frame small.
+        kvi("zone_id", snap->area.zone_id);
+        kvi("area_id", snap->area.area_id);
+        kvi("indoors", snap->area.is_indoors ? 1 : 0);
+
+        // Role from class+spec-derived group.my_role (the same source
+        // used by the roster + stats responses after the 2026-05-19 fix).
+        kv ("role", RoleToken(
+            snap->group.my_role == Role::Tank   ? uint8_t(1) :
+            snap->group.my_role == Role::Healer ? uint8_t(2) :
+            snap->group.my_role == Role::Dps    ? uint8_t(3) :
+                                                  uint8_t(0)));
+
+        // Spec ID (ChrSpecialization DB2). Addon can translate to name
+        // via its own spec table; raw ID over wire is compact.
+        kvi("spec_id", snap->identity.spec);
+
+        // XP progress for the L1-9 leveling visibility.
+        kvi("xp",           snap->identity.xp);
+        kvi("xp_for_level", snap->identity.xp_for_level);
+        kvi("rest_xp",      snap->identity.rest_bonus_xp);
+    }
+    if (BotAI* ai = Services::Registry().ai(BotId(guidLow)))
+    {
+        if (ai->last_rule_fired())
+            kv("last_rule", ai->last_rule_fired());
+    }
+    // Per-bot intent queue depth (proxy for "how busy is the bot logic"). The
+    // queue is lock-free MPMC; approximate_size is a relaxed-load read
+    // that may drift by one but is the right call here — exact size
+    // would require briefly stalling producers, which isn't worth it
+    // for a diagnostic readout.
+    if (Services::HasIntents(BotId(guidLow)))
+    {
+        kvi("intent_depth",
+            static_cast<long long>(Services::Intents(BotId(guidLow)).approximate_size()));
+    }
+    SendFields(sess, client_seq, "BOT_DETAIL_RESP", fields);
+}
+
+// ----------------------------------------------------------------------------
+// GEAR_REQ <guidLow> — the ForeverBots gear window: what one owned, online bot
+// wears and carries. Read from the live Player: addon messages are handled on
+// the world thread (CMSG_CHAT_ADDON_MESSAGE is PROCESS_THREADUNSAFE), while no
+// map updates. Returns:
+//   GEAR_RESP|<guidLow>|<avg ilvl>|<copper>|<free bag slots>|<rec>...
+// where rec is "E,<slot>,<entry>,<ilvl>,<dur%>,<perm enchant>,<bonus:bonus>,
+// <quality>" for a worn item and "B,<bag>,<slot>,<entry>,<count>,<quality>,<ilvl>,
+// <perm enchant>,<bonus:bonus>" for a bag item (bag 0 = backpack, 1-4 = bags).
+// The add-on builds the item links from entry, enchant and bonus lists.
+// ----------------------------------------------------------------------------
+std::string GearBonuses(Item const* item)
+{
+    std::string out;
+    for (int32 b : item->GetBonusListIDs())
+    {
+        if (!out.empty()) out.push_back(':');
+        out.append(std::to_string(b));
+    }
+    return out;
+}
+
+void HandleGearReq(uint32 client_seq, WorldSession* sess, uint32 guidLow)
+{
+    if (!Services::Initialized() || guidLow == 0)
+    {
+        SendFields(sess, client_seq, "GEAR_RESP", {"0"});
+        return;
+    }
+    if (Services::Owners().GetOwner(BotId(guidLow)).account_id != sess->GetAccountId())
+    {
+        PushEvent(sess, "error", std::to_string(guidLow), "auth", "not your bot");
+        SendFields(sess, client_seq, "GEAR_RESP", {std::to_string(guidLow)});
+        return;
+    }
+    Player const* bot = ObjectAccessor::FindConnectedPlayer(
+        ObjectGuid::Create<HighGuid::Player>(uint64(guidLow)));
+    if (!bot)
+    {
+        SendFields(sess, client_seq, "GEAR_RESP", {std::to_string(guidLow)});
+        return;
+    }
+
+    std::vector<std::string> recs;
+    uint32 ilvl_sum = 0, ilvl_n = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item)
+            continue;
+        const uint32 ilvl = item->GetItemLevel(bot);
+        if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD)
+        {
+            ilvl_sum += ilvl;
+            ++ilvl_n;
+        }
+        const uint32 dur = *item->m_itemData->Durability;
+        const uint32 dur_max = *item->m_itemData->MaxDurability;
+        recs.push_back(Escape(fmt::format("E,{},{},{},{},{},{},{}", slot, item->GetEntry(), ilvl,
+                                          dur_max ? (100 * dur / dur_max) : 100,
+                                          item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT), GearBonuses(item), item->GetQuality())));
+    }
+
+    uint32 free_slots = 0;
+    auto bag_item = [&](uint8 bag_index, Item const* item)
+    {
+        recs.push_back(Escape(fmt::format("B,{},{},{},{},{},{},{},{}", bag_index, item->GetSlot(), item->GetEntry(),
+                                          item->GetCount(), item->GetQuality(), item->GetItemLevel(bot),
+                                          item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT), GearBonuses(item))));
+    };
+    const uint8 backpack_end = uint8(INVENTORY_SLOT_ITEM_START + bot->GetInventorySlotCount());
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < backpack_end; ++slot)
+    {
+        if (Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            bag_item(0, item);
+        else
+            ++free_slots;
+    }
+    for (uint8 bag_slot = INVENTORY_SLOT_BAG_START; bag_slot < INVENTORY_SLOT_BAG_END; ++bag_slot)
+    {
+        Bag const* bag = bot->GetBagByPos(bag_slot);
+        if (!bag)
+            continue;
+        for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+        {
+            if (Item const* item = bag->GetItemByPos(uint8(slot)))
+                bag_item(uint8(bag_slot - INVENTORY_SLOT_BAG_START + 1), item);
+            else
+                ++free_slots;
+        }
+    }
+
+    std::vector<std::string> fields;
+    fields.reserve(recs.size() + 4);
+    fields.push_back(std::to_string(guidLow));
+    fields.push_back(std::to_string(ilvl_n ? ilvl_sum / ilvl_n : 0));
+    fields.push_back(std::to_string(bot->GetMoney()));
+    fields.push_back(std::to_string(free_slots));
+    for (auto& r : recs) fields.push_back(std::move(r));
+    SendFields(sess, client_seq, "GEAR_RESP", fields);
+}
+
+// ----------------------------------------------------------------------------
+// QUESTS_REQ <guidLow> — the ForeverBots quest page: one owned, online bot's
+// quest log, read live on the world thread like GEAR_REQ. Returns:
+//   QUESTS_RESP|<guidLow>|<rec>...
+// with "Q,<quest id>,<status>,<level>,<title>" per quest (status 1 complete,
+// 3 in progress, 5 failed) followed by "O,<quest id>,<have>,<need>,<text>"
+// for each of its shown objectives. Title and text come last: they may hold
+// commas. Texts are the server's default locale; the add-on prefers the
+// client's own quest title when it knows the quest.
+// ----------------------------------------------------------------------------
+void HandleQuestsReq(uint32 client_seq, WorldSession* sess, uint32 guidLow)
+{
+    if (!Services::Initialized() || guidLow == 0)
+    {
+        SendFields(sess, client_seq, "QUESTS_RESP", {"0"});
+        return;
+    }
+    if (Services::Owners().GetOwner(BotId(guidLow)).account_id != sess->GetAccountId())
+    {
+        PushEvent(sess, "error", std::to_string(guidLow), "auth", "not your bot");
+        SendFields(sess, client_seq, "QUESTS_RESP", {std::to_string(guidLow)});
+        return;
+    }
+    Player const* bot = ObjectAccessor::FindConnectedPlayer(
+        ObjectGuid::Create<HighGuid::Player>(uint64(guidLow)));
+    std::vector<std::string> fields{std::to_string(guidLow)};
+    if (!bot)
+    {
+        SendFields(sess, client_seq, "QUESTS_RESP", fields);
+        return;
+    }
+    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        const uint32 quest_id = bot->GetQuestSlotQuestId(slot);
+        if (!quest_id)
+            continue;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(quest_id);
+        if (!quest)
+            continue;
+        const QuestStatus status = bot->GetQuestStatus(quest_id);
+        const uint32 status_code = status == QUEST_STATUS_COMPLETE ? 1u : status == QUEST_STATUS_FAILED ? 5u : 3u;
+        fields.push_back(Escape(fmt::format("Q,{},{},{},{}", quest_id, status_code, bot->GetQuestLevel(quest), quest->GetLogTitle())));
+        for (QuestObjective const& obj : quest->GetObjectives())
+        {
+            if (obj.Flags & QUEST_OBJECTIVE_FLAG_HIDDEN)
+                continue;
+            fields.push_back(Escape(fmt::format("O,{},{},{},{}", quest_id, bot->GetQuestObjectiveData(obj), obj.Amount, obj.Description)));
+        }
+    }
+    SendFields(sess, client_seq, "QUESTS_RESP", fields);
+}
+
+// ----------------------------------------------------------------------------
+// LFG_REQ — the ForeverBots Group finder tab: where the caller stands with the
+// bot dungeon finder (`.bot dungeon`). Returns:
+//   LFG_RESP|<phase>|<dungeon name>|<seconds waited>|<form wait seconds>|
+//            <group members>|<party size>|<can leave 0/1>
+// phase: idle, forming, entering, leaving, inside (DungeonFinderStatus).
+// ----------------------------------------------------------------------------
+void HandleLfgReq(uint32 client_seq, WorldSession* sess)
+{
+    Player* me = sess ? sess->GetPlayer() : nullptr;
+    if (!me || !Services::Initialized())
+    {
+        SendFields(sess, client_seq, "LFG_RESP", {"idle"});
+        return;
+    }
+    DungeonFinderState const st = DungeonFinderStatus(me);
+    SendFields(sess, client_seq, "LFG_RESP", {
+        Escape(st.phase), Escape(st.name), std::to_string(st.waitedSec), std::to_string(st.formSec),
+        std::to_string(st.members), std::to_string(st.size), st.canLeave ? "1" : "0" });
+}
+
+// ----------------------------------------------------------------------------
+// POP_REQ - the ForeverBots World tab: how many world bots the realm has.
+//   POP_REQ|                      ask only
+//   POP_REQ|<off|low|medium|high|file>   set it (GM accounts only; applies now,
+//                                 kept over a restart, Fleet/BotSize.h PopLevel)
+// Returns:
+//   POP_RESP|<off|low|medium|high|file>|<can set 0/1>|<draining 0/1>|<line>|<set result: ok|denied|bad|>
+// ----------------------------------------------------------------------------
+void HandlePopReq(uint32 client_seq, WorldSession* sess, std::vector<std::string> const& fields)
+{
+    if (!sess || !Services::Initialized())
+    {
+        SendFields(sess, client_seq, "POP_RESP", {"file", "0", "0", Escape("The bot server is not ready."), "bad"});
+        return;
+    }
+    // The realm owner's account is a GM (the install makes it one); a friend joining a hosted realm is not and can only look.
+    bool const can_set = sess->HasPermission(rbac::RBAC_PERM_COMMAND_GM);
+    auto& pop = Services::Population();
+    std::string result;
+    if (!fields.empty() && !fields[0].empty())
+    {
+        std::string w = fields[0];
+        for (char& ch : w) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (!can_set)
+            result = "denied";
+        else if (w == "file")
+        {
+            pop.SetWorldPopulation(-1);
+            result = "ok";
+        }
+        else if (std::optional<V2::Fleet::PopLevel> const lv = V2::Fleet::ParsePopLevel(w))
+        {
+            pop.SetWorldPopulation(int(*lv));
+            result = "ok";
+        }
+        else
+            result = "bad";
+        TC_LOG_INFO("playerbot.v2", "[addon_pbc] {} (account {}) world bots -> {}: {}",
+                    sess->GetPlayer() ? sess->GetPlayer()->GetName() : std::string("?"), sess->GetAccountId(), w, result);
+    }
+    int const now = pop.WorldPopulation();
+    static char const* const kWord[] = { "off", "low", "medium", "high" };
+    SendFields(sess, client_seq, "POP_RESP", {
+        now >= 0 && now <= 3 ? kWord[now] : "file", can_set ? "1" : "0", pop.WorldPopulationDraining() ? "1" : "0",
+        Escape(pop.WorldPopulationLine()), result });
+}
+
+// ----------------------------------------------------------------------------
+// HIRE_REQ - hired bots only (Playerbot.Hire.Mode): the ForeverBots Bots tab greys its
+// "Add a bot" buttons for a player who must hire (Karrz 2026-11-03). Returns:
+//   HIRE_RESP|<must hire 0/1>|<mode 0 off, 1 everyone, 2 each player>
+// ----------------------------------------------------------------------------
+void HandleHireReq(uint32 client_seq, WorldSession* sess)
+{
+    Player* me = sess ? sess->GetPlayer() : nullptr;
+    if (!me || !Services::Initialized())
+    {
+        SendFields(sess, client_seq, "HIRE_RESP", {"0", "0"});
+        return;
+    }
+    V2::Fleet::HireHooks const& hire = V2::Fleet::Hiring();
+    bool const must = hire.MustHire(me);
+    SendFields(sess, client_seq, "HIRE_RESP", { must ? "1" : "0", std::to_string(uint32(hire.ConfigMode())) });
+}
+
+// ----------------------------------------------------------------------------
+// PLACE_REQ - the ForeverBots Positions tab: chosen bots stand in a shape at a spot
+// and stay there (BotCommandParser::PlaceBots, Bot/Placement.h).
+//   PLACE_REQ|<shape>|<tight|normal|wide>|<here|target>|<who>|<who>|...
+//     shape: close circle arc spread line column spear arrow, or follow (let them go)
+//     who:   bot names, or all / tanks / healers / melee / ranged / dps / group1..8 / a class;
+//            none = every bot of yours in the group
+// Returns:
+//   PLACE_RESP|<placed>|<chosen>|<line>
+// ----------------------------------------------------------------------------
+void HandlePlaceReq(uint32 client_seq, WorldSession* sess, std::vector<std::string> const& fields)
+{
+    Player* me = sess ? sess->GetPlayer() : nullptr;
+    if (!me || !Services::Initialized())
+    {
+        SendFields(sess, client_seq, "PLACE_RESP", {"0", "0", Escape("The bot server is not ready.")});
+        return;
+    }
+    auto field = [&](size_t i) { return i < fields.size() ? fields[i] : std::string(); };
+    std::vector<std::string> who;
+    for (size_t i = 3; i < fields.size() && who.size() < 40; ++i)
+        if (!fields[i].empty())
+            who.push_back(fields[i]);
+    BotCommandParser::PlaceResult const r = BotCommandParser::PlaceBots(me, field(0), field(1), field(2), who, "addon");
+    // The answer is a plain system line too: the add-on (0.6.14) no longer waits for PLACE_RESP, which came after its 6 s timeout on a
+    // busy PC with 39 bots (owner report 2026-11-04) although the bots had moved.
+    if (!r.line.empty())
+        ChatHandler(sess).PSendSysMessage("%s", r.line.c_str());
+    SendFields(sess, client_seq, "PLACE_RESP", {std::to_string(r.placed), std::to_string(r.asked), Escape(r.line)});
+}
+
+// ----------------------------------------------------------------------------
+// ASSIGN_REQ — the marker assignments of the caller's group for the Assign
+// panel. It used to ask with a whispered "assign list", and in a dungeon fight
+// the client hands those whispers over as secret strings that no chat filter
+// can read, so "ASSIGN|END|0" showed up in chat. Returns:
+//   ASSIGN_RESP|<count>|<marker 0..7>,<name>,<tank|cc|kill>|...
+// ----------------------------------------------------------------------------
+void HandleAssignReq(uint32 client_seq, WorldSession* sess)
+{
+    Player* me = sess ? sess->GetPlayer() : nullptr;
+    Group* grp = me ? me->GetGroup() : nullptr;
+    if (!grp || !Services::Initialized())
+    {
+        SendFields(sess, client_seq, "ASSIGN_RESP", {"0"});
+        return;
+    }
+    std::vector<BotCommandParser::AssignRow> const rows = BotCommandParser::AssignList(grp);
+    std::vector<std::string> out;
+    out.reserve(rows.size() + 1);
+    out.push_back(std::to_string(rows.size()));
+    for (BotCommandParser::AssignRow const& r : rows)
+        out.push_back(Escape(fmt::format("{},{},{}", r.marker, r.name, r.role)));
+    SendFields(sess, client_seq, "ASSIGN_RESP", out);
+}
+
+// ----------------------------------------------------------------------------
+// CMD — translate "<addr>|<verb>|<args...>" into a synthetic whisper sent
+// from the owner to each addressed bot, then run BotCommandParser::Dispatch.
+// That reuses the entire verb-handling pipeline (authority, squad addressing,
+// IntentBody emission, reply whispers) instead of re-implementing it.
+// ----------------------------------------------------------------------------
+void HandleCmd(uint32 /*client_seq*/, WorldSession* sess,
+               std::vector<std::string> const& fields)
+{
+    if (fields.size() < 2)
+    {
+        PushEvent(sess, "warn", "0", "bad_verb", "missing verb");
+        return;
+    }
+    Player* owner = sess->GetPlayer();
+    if (!owner) return;
+    std::string const& addr_token = fields[0];
+    std::string const& verb       = fields[1];
+
+    // Reassemble the command text in the form BotCommandParser expects:
+    // "<addr>: <verb> <arg1> <arg2>…" when addr != bot name, or just
+    // "<verb> <args>" when addressing a single named bot.
+    std::string args_joined;
+    for (size_t i = 2; i < fields.size(); ++i)
+    {
+        if (i > 2) args_joined.push_back(' ');
+        args_joined.append(fields[i]);
+    }
+
+    // Resolve target bot. For squad addresses we pick the first owned bot
+    // as the "pivot" and let BotCommandParser fan out via the prefix path.
+    auto owned = Services::Owners().BotsOwnedBy(sess->GetAccountId());
+    if (owned.empty())
+    {
+        PushEvent(sess, "warn", "0", "bad_verb", "no owned bots");
+        return;
+    }
+
+    auto is_squad_token = [](std::string const& t) {
+        return t == "all" || t == "squad" || t == "tank" || t == "healer"
+            || t == "dps" || t == "mage" || t == "warlock" || t == "warrior"
+            || t == "paladin" || t == "rogue" || t == "priest" || t == "monk"
+            || t == "druid" || t == "shaman" || t == "hunter"
+            || t == "deathknight" || t == "demonhunter" || t == "evoker";
+    };
+
+    Player* pivot = nullptr;
+    std::string cmd;
+    if (is_squad_token(addr_token))
+    {
+        // Pick first online owned bot as pivot.
+        for (BotId id : owned)
+        {
+            Player* p = ObjectAccessor::FindConnectedPlayer(
+                ObjectGuid::Create<HighGuid::Player>(uint64(id)));
+            if (p) { pivot = p; break; }
+        }
+        cmd = addr_token + ": " + verb;
+        if (!args_joined.empty()) { cmd.push_back(' '); cmd.append(args_joined); }
+    }
+    else
+    {
+        // Treat as a bot character name.
+        pivot = ObjectAccessor::FindConnectedPlayerByName(addr_token);
+        if (!pivot)
+        {
+            PushEvent(sess, "warn", "0", "bad_verb",
+                      "bot not online: " + addr_token);
+            return;
+        }
+        cmd = verb;
+        if (!args_joined.empty()) { cmd.push_back(' '); cmd.append(args_joined); }
+    }
+    if (!pivot)
+    {
+        PushEvent(sess, "warn", "0", "bad_verb", "no online bot to route to");
+        return;
+    }
+
+    // BotCommandParser::Dispatch enforces authority via Owners(); we don't
+    // re-check here because that would duplicate (and possibly diverge
+    // from) the canonical check. If the sender isn't authorized, Dispatch
+    // returns false silently.
+    const bool ok = BotCommandParser::Dispatch(owner, pivot, cmd, "addon");
+    if (!ok)
+    {
+        PushEvent(sess, "warn", std::to_string(pivot->GetGUID().GetCounter()),
+                  "bad_verb", "verb refused: " + verb);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// PING — round-trip latency. Echo back the original timestamp.
+// ----------------------------------------------------------------------------
+void HandlePing(uint32 client_seq, WorldSession* sess,
+                std::vector<std::string> const& fields)
+{
+    std::string t0 = fields.empty() ? std::string("0") : fields[0];
+    // Second field: how the client wants its answers from now on, "addon" (hidden add-on whisper, the default) or "sys" (a
+    // system message the add-on hides). The add-on tries addon first and falls back to sys when no answer comes.
+    std::string const mode = fields.size() > 1 ? fields[1] : std::string();
+    if (mode == "sys" || mode == "addon")
+    {
+        std::lock_guard lk(g_sys_mtx);
+        if (mode == "sys") g_sys_reply.insert(sess->GetAccountId());
+        else g_sys_reply.erase(sess->GetAccountId());
+    }
+    TC_LOG_INFO("playerbot.v2", "[addon_pbc] ping from {} (answers as {})",
+                sess->GetPlayer() ? sess->GetPlayer()->GetName() : std::string("?"), SysReply(sess->GetAccountId()) ? "system messages" : "add-on whispers");
+    SendFields(sess, client_seq, "PONG", { Escape(t0) });
+}
+
+// ----------------------------------------------------------------------------
+// ALTS_REQ — enumerate same-account characters so the addon can present a
+// spawn picker. Marks each row with current state:
+//   bot=1      → already marked as a bot in V2 lifecycle (spawned or pending)
+//   on=1       → currently logged in (real client OR headless bot session)
+//   headless=1 → the online session is one of OUR headless BotSessions —
+//                the addon offers "Logout" for these and locks "In World"
+//                rows where online=1 && headless=0 (real client).
+//   self=1     → the caller's own character (collapsed into the .self toggle)
+//
+// We pull rows synchronously from `characters` — typical accounts have <20
+// alts, well below any concerning sync-query budget. Returns:
+//   ALTS_RESP|<count>|<rec1>|...   where each rec is
+//     guidLow,name,class,race,level,online,isBot,isSelf,isHeadless
+// ----------------------------------------------------------------------------
+void HandleAltsReq(uint32 client_seq, WorldSession* sess)
+{
+    if (!sess)
+        return;
+
+    const uint32 acct = sess->GetAccountId();
+    Player const* me  = sess->GetPlayer();
+    const uint32 my_low = me ? me->GetGUID().GetCounter() : 0u;
+
+    // Query characters table directly — CharacterCache has no by-account
+    // iteration API, and we need class/race/level alongside the guid.
+    QueryResult res = CharacterDatabase.PQuery(
+        "SELECT guid, name, class, race, level, online "
+        "FROM characters "
+        "WHERE account = {} AND deleteDate IS NULL "
+        "ORDER BY level DESC, name ASC",
+        acct);
+
+    std::vector<std::string> records;
+    if (res)
+    {
+        records.reserve(res->GetRowCount());
+        do
+        {
+            Field* f = res->Fetch();
+            // characters.guid is INT UNSIGNED (uint32 low-guid). GetUInt64
+            // here was a type-mismatch read — release-mode reinterprets
+            // the 4-byte field buffer as 8 bytes (UB; high bits read past
+            // the column) and the &0xFFFFFFFFu mask hid the corruption.
+            // Debug asserts. Use GetUInt32 (matches CharacterCache pattern).
+            const uint32 guid_low = f[0].GetUInt32();
+            std::string  name     = f[1].GetString();
+            const uint8  cls      = f[2].GetUInt8();
+            const uint8  race     = f[3].GetUInt8();
+            const uint8  level    = f[4].GetUInt8();
+            const bool   db_online = f[5].GetUInt8() != 0;
+
+            ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(uint64(guid_low));
+
+            // characters.online lags real state (written on save, can stay
+            // stale after a crash) — OR it with the live connection check so
+            // the picker never shows "Log In" for an in-world character.
+            const bool connected = ObjectAccessor::FindConnectedPlayer(guid) != nullptr;
+            const bool online    = db_online || connected;
+
+            const bool is_bot = Services::Initialized()
+                && Services::Lifecycle().is_bot(BotId(guid_low));
+            const bool is_self = (guid_low == my_low);
+
+            // Headless = one of OUR BotSessions drives this character.
+            // online && !headless ⇒ a REAL client session (lock the row).
+            const bool is_headless = Services::Initialized()
+                && Services::SessionMgr().IsHeadless(guid);
+
+            char rec[256];
+            std::snprintf(rec, sizeof(rec), "%u,%s,%s,%s,%u,%d,%d,%d,%d",
+                          unsigned(guid_low),
+                          name.c_str(),
+                          ClassToken(cls),
+                          RaceToken(race),
+                          unsigned(level),
+                          online ? 1 : 0,
+                          is_bot ? 1 : 0,
+                          is_self ? 1 : 0,
+                          is_headless ? 1 : 0);
+            records.push_back(Escape(rec));
+        } while (res->NextRow());
+    }
+
+    std::vector<std::string> fields;
+    fields.reserve(records.size() + 1);
+    fields.push_back(std::to_string(records.size()));
+    for (auto& r : records) fields.push_back(std::move(r));
+    SendFields(sess, client_seq, "ALTS_RESP", fields);
+}
+
+// ----------------------------------------------------------------------------
+// SELF — addon counterpart to `.playerbot self on|off|status`. Attaches
+// or detaches the V2 bot logic to the issuing player's OWN character. Both
+// paths share Session/SelfBotController (Activate / Deactivate / SetFeatures).
+//
+// Wire:  SELF|on[|<mask>]   SELF|off   SELF|set|<mask>   SELF|role|<auto|tank|healer|dps>   SELF|mode|<auto|combat|custom>
+//        SELF|status (or empty)
+//        <mask>: decimal SelfControl feature mask (Bot/SelfControl.h)
+// Reply: SELF_RESP|attached=<0|1>|marked=<0|1>|features=<mask>|keys=<client|server>|role=<auto|tank|healer|dps>|mode=<mode>
+//        A role the class cannot play is refused with EVENT_PUSH warn|0|self_role|<role>.
+// ----------------------------------------------------------------------------
+void HandleSelfToggle(uint32 client_seq, WorldSession* sess,
+                      std::vector<std::string> const& fields)
+{
+    if (!sess) return;
+    if (!Services::Initialized())
+    {
+        PushEvent(sess, "warn", "0", "self_failed", "v2 not initialized");
+        return;
+    }
+    Player* me = sess->GetPlayer();
+    if (!me)
+    {
+        PushEvent(sess, "warn", "0", "self_failed", "no player on session");
+        return;
+    }
+
+    std::string mode = fields.empty() ? std::string("status") : fields[0];
+    for (char& c : mode)
+        if (c >= 'A' && c <= 'Z') c = char(c + 32);
+
+    // Self bot features (SelfControl.h), as `.playerbot self set/only`: SELF|set|<mask> stores the player's choice (a decimal
+    // SelfControl mask) and hands it to the running bot logic; SELF|on|<mask> does the same before attaching. On, off and the
+    // feature change go through the controller `.playerbot self` uses too (Session/SelfBotController.h). The add-on's toggle
+    // takes the movement keys while the bot may move (KeyPolicy::LockWhileMoving), as it always did.
+    if ((mode == "set" || mode == "on") && fields.size() >= 2 && !fields[1].empty())
+    {
+        SelfControl::SetFeatures(me, SelfControl::Mask(std::strtoul(fields[1].c_str(), nullptr, 10)));
+        SelfControl::SetMode(me, SelfControl::SelfMode::Custom);
+    }
+    if (mode == "mode" && fields.size() >= 2)
+    {
+        SelfControl::Command const mc = SelfControl::Parse("mode " + fields[1]);
+        if (mc.verb == SelfControl::Verb::Mode)
+        {
+            SelfControl::SetFeatures(me, SelfControl::Apply(mc, SelfControl::Query(me).features));
+            SelfControl::SetMode(me, mc.mode);
+        }
+        else
+            PushEvent(sess, "warn", "0", "self_mode", fields[1]);
+    }
+    if (mode == "role" && fields.size() >= 2)
+    {
+        SelfControl::Command const rc = SelfControl::Parse("role " + fields[1]);
+        if (rc.verb != SelfControl::Verb::Role || SelfControl::SetRole(me, rc.role) != SelfControl::RoleResult::Set)
+            PushEvent(sess, "warn", "0", "self_role", fields[1]);
+    }
+    if (mode == "on")
+        SelfControl::Activate(me, SelfControl::KeyPolicy::LockWhileMoving);
+    else if (mode == "off")
+        SelfControl::Deactivate(me);
+    // "status" (or anything else) falls through: just report the current state.
+
+    SelfControl::SelfStatus const st = SelfControl::Query(me);
+    std::vector<std::string> resp = {
+        Escape(std::string("attached=") + (st.attached ? "1" : "0")),
+        Escape(std::string("marked=")   + (st.marked   ? "1" : "0")),
+        Escape(std::string("features=") + std::to_string(unsigned(st.features))),
+        Escape(std::string("keys=")     + (st.client_keys ? "client" : "server")),
+        Escape(std::string("role=")     + SelfControl::RoleName(st.role)),
+        Escape(std::string("mode=")     + SelfControl::ModeName(st.mode)),
+    };
+    SendFields(sess, client_seq, "SELF_RESP", resp);
+}
+
+// ----------------------------------------------------------------------------
+// SUMMON — addon counterpart to `.playerbot summon <name>`. Enforces the
+// SAME guards as the chat command (account match, cap, not-online refusal,
+// no-self redirect) so neither path can bypass the other. On success the
+// bot enters world on the next world tick (LoginBot DB callback).
+//
+// Wire:  SUMMON|<characterName>
+// Reply: EVENT_PUSH info|<guidLow>|summoned|<name>   on success
+//        EVENT_PUSH warn|0|summon_failed|<reason>     on refusal
+// ----------------------------------------------------------------------------
+void HandleSummon(uint32 /*client_seq*/, WorldSession* sess,
+                  std::vector<std::string> const& fields)
+{
+    if (!sess) return;
+    if (!Services::Initialized())
+    {
+        PushEvent(sess, "warn", "0", "summon_failed", "v2 not initialized");
+        return;
+    }
+    if (fields.empty() || fields[0].empty())
+    {
+        PushEvent(sess, "warn", "0", "summon_failed", "missing alt name");
+        return;
+    }
+    Player const* me = sess->GetPlayer();
+    if (!me)
+    {
+        PushEvent(sess, "warn", "0", "summon_failed", "no player on session");
+        return;
+    }
+    std::string target_name = fields[0];
+    normalizePlayerName(target_name);
+
+    CharacterCacheEntry const* cc = sCharacterCache->GetCharacterCacheByName(target_name);
+    if (!cc)
+    {
+        PushEvent(sess, "warn", "0", "summon_failed",
+                  "no such character: " + target_name);
+        return;
+    }
+    const uint32 guid_low = cc->Guid.GetCounter();
+    if (guid_low == me->GetGUID().GetCounter())
+    {
+        PushEvent(sess, "warn", "0", "summon_failed",
+                  "that's your current character — use `.playerbot self on`");
+        return;
+    }
+    if (cc->AccountId != sess->GetAccountId())
+    {
+        PushEvent(sess, "warn", "0", "summon_failed",
+                  "'" + target_name + "' is not on your account");
+        return;
+    }
+    if (ObjectAccessor::FindConnectedPlayerByName(target_name))
+    {
+        PushEvent(sess, "warn", "0", "summon_failed",
+                  "'" + target_name + "' is currently online");
+        return;
+    }
+
+    // Per-account active-alt cap.
+    const uint8 cap = Services::Config().max_alts_as_bots();
+    if (cap == 0)
+    {
+        PushEvent(sess, "warn", "0", "summon_failed",
+                  "alt-summon disabled on this realm");
+        return;
+    }
+    // This account's own characters in world as bots; companions are not alts.
+    size_t const active_alts = Services::SessionMgr().HeadlessCountOnAccount(sess->GetAccountId());
+    if (active_alts >= cap)
+    {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+            "cap reached: %zu/%u alts active — logout one first",
+            active_alts, unsigned(cap));
+        PushEvent(sess, "warn", "0", "summon_failed", buf);
+        return;
+    }
+
+    // Mark + bind owner + headless login. Mirrors HandleSummon in
+    // cs_playerbot_v2.cpp; keep these two paths in lock-step on any future
+    // policy change (e.g. RBAC additions, summon-rate-limit).
+    if (!Services::Lifecycle().is_bot(BotId(guid_low)))
+        Services::Lifecycle().mark_as_bot(BotId(guid_low));
+    Services::Owners().SetOwner(BotId(guid_low),
+                                sess->GetAccountId(), /*player_guid=*/0u);
+    // Brought to the caller and grouped once in world (its own level, spells, talents and gear are kept).
+    Services::Population().QueueCompanionSetup(BotId(guid_low), me->GetGUID().GetCounter(), uint8(::Playerbot::Role::Unknown));
+
+    auto res = Services::SessionMgr().LoginBot(cc->Guid);
+    if (!res.ok)
+    {
+        PushEvent(sess, "warn", "0", "summon_failed", res.reason);
+        return;
+    }
+
+    PushEvent(sess, "info", std::to_string(guid_low),
+              "summoned", target_name);
+}
+
+// ----------------------------------------------------------------------------
+// LOGIN_REQ / LOGOUT_REQ — headless session control from the addon.
+//
+// Authority model (STRICTER than CMD verbs — these mutate session state):
+//   * same-account characters (the Alts-picker flow), OR
+//   * bots owned by the requester's account via Services::Owners()
+//     (the roster flow — fleet bots adopted onto this account).
+//   Anything else is refused with an EVENT_PUSH warn. Note that group
+//   leadership does NOT grant login/logout authority — unlike the legacy
+//   CMD fallback tiers, an unowned bot's session may only be driven by
+//   GM commands.
+//
+// LOGOUT only ever touches HEADLESS BotSessions: BotSessionMgr::LogoutBot
+// walks its own session map (which never contains real-client sessions),
+// and we pre-check IsHeadless for a precise refusal message. A real client
+// session can NEVER be kicked through this path.
+//
+// Wire:  LOGIN_REQ|<characterName>      LOGOUT_REQ|<characterName>
+// Reply: EVENT_PUSH info|<guidLow>|login_submitted|<name>   on login submit
+//        EVENT_PUSH info|<guidLow>|logged_out|<name>        on logout
+//        EVENT_PUSH warn|0|login_failed/logout_failed|<reason> on refusal
+// ----------------------------------------------------------------------------
+
+// Soft per-account rate gate for session-control requests. A login spins up
+// a DB holder + async character load; a misbehaving client must not flood
+// the character DB pool. Token bucket sized so a fleet-wide "log in all my
+// bots" toolbar click (one frame per bot, same tick) goes through intact —
+// burst 32 covers any owned-bot count the cap allows, refill 4/s caps the
+// sustained rate well under the GM LoginAll budget. World-thread only
+// (PlayerScript::OnChat → world tick), so plain statics are race-free.
+bool SessionControlRateGate(WorldSession* sess)
+{
+    constexpr double kBurst        = 32.0;
+    constexpr double kRefillPerSec = 4.0;
+    // No NSDMI on the local struct — MSVC can't resolve a default member
+    // initializer that names the enclosing function's constexpr locals.
+    struct Bucket { double tokens; uint32 last_ms; };
+    static std::unordered_map<uint32, Bucket> s_buckets;
+
+    Bucket& b = s_buckets.try_emplace(
+        sess->GetAccountId(), Bucket{ kBurst, 0u }).first->second;
+    const uint32 now_ms = GameTime::GetGameTimeMS();
+    if (b.last_ms != 0 && now_ms > b.last_ms)
+        b.tokens = std::min(kBurst,
+            b.tokens + (now_ms - b.last_ms) * kRefillPerSec / 1000.0);
+    b.last_ms = now_ms;
+    if (b.tokens < 1.0)
+        return false;
+    b.tokens -= 1.0;
+    return true;
+}
+
+// Shared name→guid resolution + authority check for LOGIN_REQ/LOGOUT_REQ.
+// On failure an EVENT_PUSH warn with `fail_event` was already sent and
+// ok == false. Works fully offline via CharacterCache.
+struct SessionTarget
+{
+    bool        ok = false;
+    ObjectGuid  guid;
+    uint32      guid_low = 0;
+    std::string name;       // canonical-case name from the cache
+};
+
+SessionTarget ResolveSessionTarget(WorldSession* sess,
+                                   std::string const& target_name,
+                                   char const* fail_event)
+{
+    SessionTarget out;
+    if (target_name.empty())
+    {
+        PushEvent(sess, "warn", "0", fail_event, "missing character name");
+        return out;
+    }
+    // Normalize case — names typed into `/pbc login <name>` arrive verbatim
+    // while CharacterCache stores the canonical capitalization.
+    std::string lookup_name = target_name;
+    if (!normalizePlayerName(lookup_name))
+    {
+        PushEvent(sess, "warn", "0", fail_event,
+                  "invalid character name: " + target_name);
+        return out;
+    }
+    CharacterCacheEntry const* cc =
+        sCharacterCache->GetCharacterCacheByName(lookup_name);
+    if (!cc)
+    {
+        PushEvent(sess, "warn", "0", fail_event,
+                  "no such character: " + lookup_name);
+        return out;
+    }
+    const uint32 acct = sess->GetAccountId();
+    const bool same_account = (cc->AccountId == acct);
+    const bool owned_by_me  =
+        Services::Owners().GetOwner(BotId(cc->Guid.GetCounter())).account_id == acct;
+    if (!same_account && !owned_by_me)
+    {
+        PushEvent(sess, "warn", "0", fail_event,
+                  "'" + cc->Name + "' is not your character or bot");
+        return out;
+    }
+    out.ok       = true;
+    out.guid     = cc->Guid;
+    out.guid_low = cc->Guid.GetCounter();
+    out.name     = cc->Name;
+    return out;
+}
+
+void HandleLoginReq(uint32 /*client_seq*/, WorldSession* sess,
+                    std::vector<std::string> const& fields)
+{
+    if (!sess) return;
+    if (!Services::Initialized())
+    {
+        PushEvent(sess, "warn", "0", "login_failed", "v2 not initialized");
+        return;
+    }
+    if (!SessionControlRateGate(sess))
+    {
+        PushEvent(sess, "warn", "0", "rate_limit", "too many session requests");
+        return;
+    }
+    Player const* me = sess->GetPlayer();
+    if (!me)
+    {
+        PushEvent(sess, "warn", "0", "login_failed", "no player on session");
+        return;
+    }
+    SessionTarget t = ResolveSessionTarget(
+        sess, fields.empty() ? std::string{} : fields[0], "login_failed");
+    if (!t.ok) return;
+
+    if (t.guid_low == me->GetGUID().GetCounter())
+    {
+        PushEvent(sess, "warn", "0", "login_failed",
+                  "that's your current character — use `/pbc self on`");
+        return;
+    }
+
+    // Refuse while a REAL client session is in world. An already-running
+    // headless session is also refused (idempotent no-op from the addon's
+    // point of view; LoginBot would refuse anyway, but the message is
+    // clearer when we distinguish the two cases up front).
+    const bool headless = Services::SessionMgr().IsHeadless(t.guid);
+    if (ObjectAccessor::FindConnectedPlayer(t.guid))
+    {
+        PushEvent(sess, "warn", "0", "login_failed", headless
+            ? "'" + t.name + "' is already in world as a bot"
+            : "'" + t.name + "' is online as a real player");
+        return;
+    }
+
+    // First-time path: an unmarked same-account alt arriving via "Log In"
+    // (e.g. picker raced a fresh character). Mirrors HandleSummon's mark +
+    // cap policy — keep the two in lock-step on any future policy change.
+    if (!Services::Lifecycle().is_bot(BotId(t.guid_low)))
+    {
+        const uint8 cap = Services::Config().max_alts_as_bots();
+        if (cap == 0)
+        {
+            PushEvent(sess, "warn", "0", "login_failed",
+                      "alt-summon disabled on this realm");
+            return;
+        }
+        size_t const active_alts = Services::SessionMgr().HeadlessCountOnAccount(sess->GetAccountId());
+        if (active_alts >= cap)
+        {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf),
+                "cap reached: %zu/%u alts active — logout one first",
+                active_alts, unsigned(cap));
+            PushEvent(sess, "warn", "0", "login_failed", buf);
+            return;
+        }
+        Services::Lifecycle().mark_as_bot(BotId(t.guid_low));
+    }
+
+    // Bind ownership if the character is still unowned (same-account alts
+    // marked through GM commands). Owned-by-someone-else was already
+    // rejected by ResolveSessionTarget, so this never steals a binding.
+    if (Services::Owners().GetOwner(BotId(t.guid_low)).account_id == 0)
+        Services::Owners().SetOwner(BotId(t.guid_low),
+                                    sess->GetAccountId(), /*player_guid=*/0u);
+
+    auto res = Services::SessionMgr().LoginBot(t.guid);
+    if (!res.ok)
+    {
+        PushEvent(sess, "warn", "0", "login_failed", res.reason);
+        return;
+    }
+    PushEvent(sess, "info", std::to_string(t.guid_low),
+              "login_submitted", t.name);
+}
+
+void HandleLogoutReq(uint32 /*client_seq*/, WorldSession* sess,
+                     std::vector<std::string> const& fields)
+{
+    if (!sess) return;
+    if (!Services::Initialized())
+    {
+        PushEvent(sess, "warn", "0", "logout_failed", "v2 not initialized");
+        return;
+    }
+    if (!SessionControlRateGate(sess))
+    {
+        PushEvent(sess, "warn", "0", "rate_limit", "too many session requests");
+        return;
+    }
+    SessionTarget t = ResolveSessionTarget(
+        sess, fields.empty() ? std::string{} : fields[0], "logout_failed");
+    if (!t.ok) return;
+
+    // HARD RULE: only headless BotSessions may be kicked. LogoutBot already
+    // walks only its own (headless) session map, but the explicit pre-check
+    // turns "silently no-ops on a real client" into a precise refusal.
+    if (!Services::SessionMgr().IsHeadless(t.guid))
+    {
+        PushEvent(sess, "warn", "0", "logout_failed",
+                  ObjectAccessor::FindConnectedPlayer(t.guid)
+                      ? "'" + t.name + "' is a real client session — refusing"
+                      : "'" + t.name + "' has no active bot session");
+        return;
+    }
+    if (!Services::SessionMgr().LogoutBot(t.guid))
+    {
+        PushEvent(sess, "warn", "0", "logout_failed",
+                  "no active bot session for '" + t.name + "'");
+        return;
+    }
+    PushEvent(sess, "info", std::to_string(t.guid_low),
+              "logged_out", t.name);
+}
+
+// ----------------------------------------------------------------------------
+// Main dispatcher. Called once a complete logical frame is assembled.
+// ----------------------------------------------------------------------------
+// Snapshot both offers and the unique trade window. Delayed addon messages
+// cannot authorize a different trade or an offer that changed after the click.
+void HandleBotTrade(WorldSession* session, uint32 seq, bool commit, std::vector<std::string> const& fields)
+{
+    Player* player = session->GetPlayer();
+    TradeData* mine = player ? player->GetTradeData() : nullptr;
+    Player* partner = mine ? mine->GetTrader() : nullptr;
+    TradeData* theirs = partner ? partner->GetTradeData() : nullptr;
+    if (!theirs || theirs->GetTrader() != player || !Services::Initialized() ||
+        !Services::SessionMgr().IsHeadless(partner->GetGUID()))
+    {
+        SendFields(session, seq, "BOT_TRADE_RESP", {"unavailable"});
+        return;
+    }
+
+    std::string token = std::to_string(mine->GetSerial()) + ":" +
+        std::to_string(mine->GetServerStateIndex()) + ":" + std::to_string(theirs->GetServerStateIndex());
+    if (!commit)
+    {
+        SendFields(session, seq, "BOT_TRADE_RESP", {"ready", token, std::string(partner->GetName()), mine->IsAccepted() ? "1" : "0"});
+        return;
+    }
+    if (fields.size() != 1 || fields.front() != token || mine->IsAccepted() ||
+        mine->IsInAcceptProcess() || theirs->IsInAcceptProcess())
+    {
+        SendFields(session, seq, "BOT_TRADE_RESP", {"changed"});
+        return;
+    }
+
+    WorldPacket packet(CMSG_ACCEPT_TRADE);
+    packet << theirs->GetServerStateIndex();
+    WorldPackets::Trade::AcceptTrade accept(std::move(packet));
+    accept.Read();
+    session->HandleAcceptTradeOpcode(accept);
+    SendFields(session, seq, "BOT_TRADE_RESP", {"submitted"});
+}
+
+// ----------------------------------------------------------------------------
+// ForeverBot Creator (Creator/README.md, Creator/docs/ADDON_PROTOCOL.md; by Tempritscher / OxideGer).
+// Every request goes to Creator::BotCreatorService, the same service as the `.bot create` family of commands, so the add-on
+// shares their checks, cooldowns, request limit and costs. The caller is the session the frame arrived on; nothing in the
+// payload names an account. Mutations carry a request id: the same id again within two minutes is not carried out twice.
+//
+//   CREATOR_CAPS_REQ
+//     -> CREATOR_CAPS_RESP|<on 0/1>|<backend>|<capability bits hex>|<player switches: create,surname,rename,customize,randomize as 0/1
+//        joined by ','>|<owned>|<max owned, 0 = none>|<costs: create,rename,surname,customize,randomize>|<create cooldown s>|<surnames 0/1>
+//   CREATOR_OPTIONS_REQ[|<race>|<gender>|<class>]
+//     -> CREATOR_OPTIONS_RESP|<race:class.class...;...>|<class:t.h.d roles;...>|<appearance: name:choices;...>|<display id>
+//        |<choosable primary professions: skill.skill...>|<secondary professions every bot gets: skill.skill...>
+//   CREATOR_PREVIEW_REQ|<race>|<gender>|<class>|<look n,n,...>  -> CREATOR_PREVIEW_RESP|<display id>|<exact display id>
+//        (appearance and the character model's display id only with race/gender/class)
+//   CREATOR_NAMECHECK_REQ|<name>
+//     -> CREATOR_NAMECHECK_RESP|<code>|<message>
+//   CREATOR_CREATE_REQ|<req id>|<name>|<surname>|<race>|<class>|<role 0 tank 1 healer 2 dps>|<gender 0/1>|<spec>|<n,n,... or ''>
+//                     [|<primary professions: skill.skill, '' = automatic>]   (optional; older add-ons leave it out)
+//     -> CREATOR_CREATE_RESP|<req id>|<code>|<state>|<guid low>|<cost>|<message>
+//   CREATOR_RENAME_REQ|<req id>|<companion>|<new name>             -> CREATOR_RENAME_RESP|<req id>|<code>|<state>|<message>
+//   CREATOR_SURNAME_REQ|<req id>|<companion>|<surname, '' clears>   -> CREATOR_SURNAME_RESP|<req id>|<code>|<state>|<message>
+//   CREATOR_LOOK_REQ|<req id>|<companion>|<random | n,n,...>        -> CREATOR_LOOK_RESP|<req id>|<code>|<state>|<message>
+// The final word on a creation (stored, logged in, failed) arrives as a system message, like the `.bot create` command's.
+// ----------------------------------------------------------------------------
+V2::Creator::ReplayGuard g_creatorReplay;   // world thread only
+
+bool CreatorAddonOn(WorldSession* sess, uint32 seq, std::string const& respType, bool withRequestId, std::string const& requestId)
+{
+    namespace C = V2::Creator;
+    C::Config const& cfg = C::Service().Cfg();
+    if (cfg.enable && cfg.addonEnable)
+        return true;
+    std::vector<std::string> f;
+    if (withRequestId)
+        f.push_back(Escape(requestId));
+    f.push_back(C::ErrorCode(C::Error::FeatureDisabled));
+    f.push_back("rejected");
+    f.push_back(Escape(C::ErrorText(C::Error::FeatureDisabled)));
+    SendFields(sess, seq, respType, f);
+    return false;
+}
+
+void HandleCreatorCaps(uint32 seq, WorldSession* sess)
+{
+    namespace C = V2::Creator;
+    C::BotCreatorService& svc = C::Service();
+    C::Config const& cfg = svc.Cfg();
+    bool const on = cfg.enable && cfg.addonEnable && svc.Backend().Ready();
+    uint32 const account = sess->GetAccountId();
+    std::string const switches = Trinity::StringFormat("{},{},{},{},{}", cfg.playerCreate ? 1 : 0, cfg.playerSurname ? 1 : 0,
+        cfg.playerRename ? 1 : 0, cfg.playerCustomize ? 1 : 0, cfg.playerRandomize ? 1 : 0);
+    std::string const costs = Trinity::StringFormat("{},{},{},{},{}", cfg.createCost, cfg.renameCost, cfg.surnameCost, cfg.customizeCost,
+        cfg.randomizeCost);
+    SendFields(sess, seq, "CREATOR_CAPS_RESP", {
+        on ? "1" : "0",
+        svc.Backend().Name(),
+        Trinity::StringFormat("{:x}", svc.Backend().Capabilities()),
+        switches,
+        std::to_string(on ? svc.OwnedCount(account) : 0),
+        std::to_string(cfg.maxOwnedBots),
+        costs,
+        std::to_string(svc.CooldownLeft(account, C::Operation::Create)),
+        CharacterCache::AreSurnamesEnabled() ? "1" : "0",
+    });
+}
+
+void HandleCreatorOptions(uint32 seq, WorldSession* sess, std::vector<std::string> const& fields)
+{
+    namespace C = V2::Creator;
+    if (!CreatorAddonOn(sess, seq, "CREATOR_OPTIONS_RESP", false, {}))
+        return;
+    C::BotCreatorService& svc = C::Service();
+    Player* me = sess->GetPlayer();
+    std::string races, roles;
+    std::set<uint8> classes;
+    // Every race, so the window can show the other faction's too: those end in "!" (not creatable for this character;
+    // the add-on grays them out, the service refuses them anyway). Older add-ons read only the digits and ignore the mark.
+    auto const mine = svc.CreatableRaces(me);
+    for (uint8 race : svc.CreatableRaces(nullptr))
+    {
+        bool const own = std::ranges::find(mine, race) != mine.end();
+        std::string list;
+        for (uint8 cls : svc.CreatableClasses(race))
+        {
+            list += Trinity::StringFormat("{}{}", list.empty() ? "" : ".", cls);
+            if (own)
+                classes.insert(cls);
+        }
+        races += Trinity::StringFormat("{}{}:{}{}", races.empty() ? "" : ";", race, list, own ? "" : "!");
+    }
+    for (uint8 cls : classes)
+    {
+        std::string r;
+        for (uint8 role = 0; role <= uint8(Role::Dps); ++role)
+            if (C::BotCreatorService::RoleFitsClass(cls, role))
+                r += Trinity::StringFormat("{}{}", r.empty() ? "" : ".", role == uint8(Role::Tank) ? "t" : role == uint8(Role::Healer) ? "h" : "d");
+        roles += Trinity::StringFormat("{}{}:{}", roles.empty() ? "" : ";", cls, r);
+    }
+    std::string looks, display;
+    if (fields.size() >= 3)
+    {
+        uint8 const race = uint8(std::strtoul(fields[0].c_str(), nullptr, 10));
+        uint8 const gender = uint8(std::strtoul(fields[1].c_str(), nullptr, 10));
+        uint8 const cls = uint8(std::strtoul(fields[2].c_str(), nullptr, 10));
+        auto const creatable = svc.CreatableClasses(race);
+        // Only a pair the realm allows is described (the add-on never learns options for a combination it cannot create).
+        if ((gender == GENDER_MALE || gender == GENDER_FEMALE) && std::ranges::find(creatable, cls) != creatable.end())
+        {
+            for (auto const& o : V2::BotCharacterFactory::AppearanceOptions(race, gender, cls, sess->GetSessionDbcLocale()))
+            {
+                std::string name = o.name;
+                std::ranges::replace(name, ';', ',');
+                std::ranges::replace(name, ':', ' ');
+                looks += Trinity::StringFormat("{}{}:{}", looks.empty() ? "" : ";", name, o.choices);
+            }
+            // For the add-on's 3D preview: a finished, textured model of this race and gender.
+            if (uint32 const id = V2::BotCharacterFactory::PreviewDisplay(race, gender, cls, {}))
+                display = std::to_string(id);
+        }
+    }
+    // The professions a new companion may start with: the choosable primaries of this realm and the secondaries every
+    // bot gets from the setup pipeline (shown as a note). Skill line ids joined by '.'; older add-ons ignore both fields.
+    bool const classic = ::Playerbot::IsVanillaRealm();
+    std::string primaries, secondaries;
+    for (uint16 skill : C::ChoosableProfessions(classic))
+        primaries += Trinity::StringFormat("{}{}", primaries.empty() ? "" : ".", skill);
+    secondaries = classic ? "185.356.129" : "185.356";   // Cooking, Fishing, First Aid (only Classic still has it)
+    SendFields(sess, seq, "CREATOR_OPTIONS_RESP", { races, roles, Escape(looks), display, primaries, secondaries });
+}
+
+// CREATOR_PREVIEW_REQ|<race>|<gender>|<class>|<look n,n,... (0 = random)> -> CREATOR_PREVIEW_RESP|<display id>|<exact id>
+// The first id is the closest textured NPC display; the second the exact look made for this client (hotfix rows sent just
+// before, see BotCharacterFactory::ExactPreviewDisplay). Empty when there is none.
+// The 3D preview after a look change: the textured model of this body that shows most of the chosen values
+// (BotCharacterFactory::PreviewDisplay). Like CREATOR_OPTIONS, only a pair the realm lets this player create is answered.
+void HandleCreatorPreview(uint32 seq, WorldSession* sess, std::vector<std::string> const& fields)
+{
+    namespace C = V2::Creator;
+    if (!CreatorAddonOn(sess, seq, "CREATOR_PREVIEW_RESP", false, {}))
+        return;
+    std::string display, exact;     // closest NPC display; the exact look made for this client
+    if (fields.size() >= 3)
+    {
+        uint8 const race = uint8(std::strtoul(fields[0].c_str(), nullptr, 10));
+        uint8 const gender = uint8(std::strtoul(fields[1].c_str(), nullptr, 10));
+        uint8 const cls = uint8(std::strtoul(fields[2].c_str(), nullptr, 10));
+        auto const creatable = C::Service().CreatableClasses(race);
+        auto const races = C::Service().CreatableRaces(sess->GetPlayer());
+        bool const raceOk = std::ranges::find(races, race) != races.end();
+        if (raceOk && (gender == GENDER_MALE || gender == GENDER_FEMALE) && std::ranges::find(creatable, cls) != creatable.end())
+        {
+            std::vector<uint32> wanted;
+            if (fields.size() >= 4)
+            {
+                std::string_view rest = fields[3];
+                while (!rest.empty() && wanted.size() < 32)
+                {
+                    size_t const comma = rest.find(',');
+                    std::string const part(rest.substr(0, comma));
+                    wanted.push_back(uint32(std::strtoul(part.c_str(), nullptr, 10)));
+                    rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+                }
+            }
+            if (uint32 const id = V2::BotCharacterFactory::PreviewDisplay(race, gender, cls, wanted))
+                display = std::to_string(id);
+            if (uint32 const id = V2::BotCharacterFactory::ExactPreviewDisplay(sess, race, gender, cls, wanted))
+                exact = std::to_string(id);
+        }
+    }
+    SendFields(sess, seq, "CREATOR_PREVIEW_RESP", { display, exact });
+}
+
+void HandleCreatorNameCheck(uint32 seq, WorldSession* sess, std::vector<std::string> const& fields)
+{
+    namespace C = V2::Creator;
+    if (!CreatorAddonOn(sess, seq, "CREATOR_NAMECHECK_RESP", false, {}))
+        return;
+    C::Result const r = C::Service().NameCheck(sess, fields.empty() ? std::string() : fields[0], "addon");
+    SendFields(sess, seq, "CREATOR_NAMECHECK_RESP", { C::ErrorCode(r.error), Escape(r.message) });
+}
+
+// A mutation's request id, checked and remembered. False: answered already (bad or repeated id).
+bool CreatorRequestFresh(uint32 seq, WorldSession* sess, std::string const& respType, std::vector<std::string> const& fields, size_t needFields)
+{
+    namespace C = V2::Creator;
+    std::string const id = fields.empty() ? std::string() : fields[0];
+    C::Error e = C::Error::None;
+    if (!C::RequestIdOk(id) || fields.size() < needFields || fields.size() > needFields + 2)
+        e = C::Error::BadArguments;
+    else if (g_creatorReplay.SeenBefore(sess->GetAccountId(), id, uint64(GameTime::GetGameTime())))
+        e = C::Error::DuplicateRequest;
+    if (e == C::Error::None)
+        return true;
+    std::vector<std::string> f = { Escape(C::RequestIdOk(id) ? id : std::string()), C::ErrorCode(e), "rejected" };
+    if (respType == "CREATOR_CREATE_RESP")
+    {
+        f.push_back("0");
+        f.push_back("0");
+    }
+    f.push_back(Escape(C::ErrorText(e)));
+    SendFields(sess, seq, respType, f);
+    return false;
+}
+
+void HandleCreatorCreate(uint32 seq, WorldSession* sess, std::vector<std::string> const& fields)
+{
+    namespace C = V2::Creator;
+    std::string const id = fields.empty() ? std::string() : fields[0];
+    if (!CreatorAddonOn(sess, seq, "CREATOR_CREATE_RESP", true, C::RequestIdOk(id) ? id : std::string()))
+        return;
+    if (!CreatorRequestFresh(seq, sess, "CREATOR_CREATE_RESP", fields, 9))
+        return;
+    C::CreateRequest req;
+    req.requestId = id;
+    req.via = "addon";
+    req.name = fields[1];
+    if (!fields[2].empty())
+        req.surname = fields[2];
+    req.race = uint8(std::strtoul(fields[3].c_str(), nullptr, 10));
+    req.cls = uint8(std::strtoul(fields[4].c_str(), nullptr, 10));
+    req.role = fields[5].size() == 1 && fields[5][0] >= '0' && fields[5][0] <= '2' ? uint8(fields[5][0] - '0') : 0xFF;
+    req.gender = fields[6] == "0" ? uint8(GENDER_MALE) : fields[6] == "1" ? uint8(GENDER_FEMALE) : 0xFF;
+    if (!fields[7].empty())
+        req.spec = fields[7];
+    C::Result r;
+    if (!fields[8].empty() && !C::ParseLook(fields[8], req.look))
+    {
+        r.error = C::Error::InvalidAppearance;
+        r.message = C::ErrorText(r.error);
+    }
+    else if (fields.size() > 9 && !C::ParseProfessionList(fields[9], req.professions))
+    {
+        r.error = C::Error::InvalidProfession;
+        r.message = C::ErrorText(r.error);
+    }
+    else
+        r = C::Service().Create(sess, req);
+    SendFields(sess, seq, "CREATOR_CREATE_RESP", { Escape(id), C::ErrorCode(r.error), r.state, std::to_string(r.guid.GetCounter()),
+                                                   std::to_string(r.cost), Escape(r.message) });
+}
+
+// CREATOR_RENAME_REQ / CREATOR_SURNAME_REQ / CREATOR_LOOK_REQ: one companion, one value.
+void HandleCreatorChange(uint32 seq, WorldSession* sess, std::string const& mtype, std::vector<std::string> const& fields)
+{
+    namespace C = V2::Creator;
+    std::string const resp = mtype.substr(0, mtype.size() - 3) + "RESP";   // ..._REQ -> ..._RESP
+    std::string const id = fields.empty() ? std::string() : fields[0];
+    if (!CreatorAddonOn(sess, seq, resp, true, C::RequestIdOk(id) ? id : std::string()))
+        return;
+    if (!CreatorRequestFresh(seq, sess, resp, fields, 3))
+        return;
+    std::string const& bot = fields[1];
+    std::string const& value = fields[2];
+    C::Result r;
+    if (mtype == "CREATOR_RENAME_REQ")
+        r = C::Service().Rename(sess, bot, value, "addon");
+    else if (mtype == "CREATOR_SURNAME_REQ")
+        r = C::Service().SetSurname(sess, bot, value.empty() ? std::optional<std::string>() : std::optional<std::string>(value), "addon");
+    else if (value == "random")
+        r = C::Service().Randomize(sess, bot, "addon");
+    else
+    {
+        std::vector<uint32> numbers;
+        if (!C::ParseLook(value, numbers) || std::ranges::all_of(numbers, [](uint32 v) { return v == 0; }))
+        {
+            r.error = C::Error::InvalidAppearance;
+            r.message = C::ErrorText(r.error);
+        }
+        else
+            r = C::Service().Customize(sess, bot, numbers, "addon");
+    }
+    SendFields(sess, seq, resp, { Escape(id), C::ErrorCode(r.error), r.state, Escape(r.message) });
+}
+
+void DispatchAssembled(WorldSession* sess, uint32 seq,
+                       std::string const& mtype, std::string const& body)
+{
+    TC_LOG_DEBUG("playerbot.v2", "[addon_pbc] {} {} seq {:x} ({} bytes)",
+                 sess->GetPlayer() ? sess->GetPlayer()->GetName() : std::string("?"), mtype, seq, body.size());
+    auto fields = SplitPipes(body);
+    if (mtype == "BOT_TRADE_VIEW" || mtype == "BOT_TRADE_ACCEPT")
+        HandleBotTrade(sess, seq, mtype == "BOT_TRADE_ACCEPT", fields);
+    else if (mtype == "CREATOR_CAPS_REQ")
+        HandleCreatorCaps(seq, sess);
+    else if (mtype == "CREATOR_OPTIONS_REQ")
+        HandleCreatorOptions(seq, sess, fields);
+    else if (mtype == "CREATOR_PREVIEW_REQ")
+        HandleCreatorPreview(seq, sess, fields);
+    else if (mtype == "CREATOR_NAMECHECK_REQ")
+        HandleCreatorNameCheck(seq, sess, fields);
+    else if (mtype == "CREATOR_CREATE_REQ")
+        HandleCreatorCreate(seq, sess, fields);
+    else if (mtype == "CREATOR_RENAME_REQ" || mtype == "CREATOR_SURNAME_REQ" || mtype == "CREATOR_LOOK_REQ")
+        HandleCreatorChange(seq, sess, mtype, fields);
+    else if (mtype == "ROSTER_REQ")
+    {
+        const uint32 flags = fields.empty() ? 15u
+            : uint32(std::strtoul(fields[0].c_str(), nullptr, 10));
+        HandleRosterReq(seq, sess, flags);
+    }
+    else if (mtype == "BOT_DETAIL_REQ")
+    {
+        const uint32 g = fields.empty() ? 0u
+            : uint32(std::strtoul(fields[0].c_str(), nullptr, 10));
+        HandleBotDetailReq(seq, sess, g);
+    }
+    else if (mtype == "GEAR_REQ")
+    {
+        const uint32 g = fields.empty() ? 0u
+            : uint32(std::strtoul(fields[0].c_str(), nullptr, 10));
+        HandleGearReq(seq, sess, g);
+    }
+    else if (mtype == "QUESTS_REQ")
+    {
+        const uint32 g = fields.empty() ? 0u
+            : uint32(std::strtoul(fields[0].c_str(), nullptr, 10));
+        HandleQuestsReq(seq, sess, g);
+    }
+    else if (mtype == "LFG_REQ")
+    {
+        HandleLfgReq(seq, sess);
+    }
+    else if (mtype == "ASSIGN_REQ")
+    {
+        HandleAssignReq(seq, sess);
+    }
+    else if (mtype == "POP_REQ")
+    {
+        HandlePopReq(seq, sess, fields);
+    }
+    else if (mtype == "HIRE_REQ")
+    {
+        HandleHireReq(seq, sess);
+    }
+    else if (mtype == "PLACE_REQ")
+    {
+        HandlePlaceReq(seq, sess, fields);
+    }
+    else if (mtype == "STATS_REQ")
+    {
+        HandleStatsReq(seq, sess);
+    }
+    else if (mtype == "CMD")
+    {
+        HandleCmd(seq, sess, fields);
+    }
+    else if (mtype == "PING")
+    {
+        HandlePing(seq, sess, fields);
+    }
+    else if (mtype == "ALTS_REQ")
+    {
+        HandleAltsReq(seq, sess);
+    }
+    else if (mtype == "SUMMON")
+    {
+        HandleSummon(seq, sess, fields);
+    }
+    else if (mtype == "LOGIN_REQ")
+    {
+        HandleLoginReq(seq, sess, fields);
+    }
+    else if (mtype == "LOGOUT_REQ")
+    {
+        HandleLogoutReq(seq, sess, fields);
+    }
+    else if (mtype == "SELF")
+    {
+        HandleSelfToggle(seq, sess, fields);
+    }
+    else if (mtype == "ACK")
+    {
+        // Retry spool not implemented in v1 — silent drop.
+    }
+    else
+    {
+        PushEvent(sess, "warn", "0", "bad_verb", "unknown MTYPE: " + mtype);
+    }
+}
+
+} // anonymous
+
+// ============================================================================
+// Public entry — called from the PlayerScript::OnChat hook.
+// ============================================================================
+bool OnAddonWhisper(Player* sender, Player* /*receiver*/,
+                    std::string const& prefix, std::string const& body)
+{
+    if (!sender) return false;
+    // The TC OnPlayerChat hook doesn't carry the addon prefix — only the
+    // body text. We accept either an explicit "PBC" prefix (future-proof
+    // for a hook that does carry it) OR an empty prefix when the body
+    // shape matches the PBC frame layout. The "1|" header check + the
+    // MTYPE whitelist inside DispatchAssembled are tight enough to reject
+    // any non-PBC traffic without false positives.
+    if (!prefix.empty() && prefix != kPrefix) return false;
+    if (body.size() < 8) return false;
+    if (body[0] != '1' || body[1] != '|') return false;
+
+    WorldSession* sess = sender->GetSession();
+    if (!sess) return false;
+
+    // Parse envelope: v|seq|idx|tot|MTYPE|payload — exact field-order with
+    // no escaping in the envelope itself (those 5 fields are server-
+    // controlled; the addon never emits a `|` inside them).
+    auto pos1 = body.find('|', 2);                if (pos1 == std::string::npos) return false;
+    auto pos2 = body.find('|', pos1 + 1);         if (pos2 == std::string::npos) return false;
+    auto pos3 = body.find('|', pos2 + 1);         if (pos3 == std::string::npos) return false;
+    auto pos4 = body.find('|', pos3 + 1);         if (pos4 == std::string::npos) return false;
+
+    const uint32 seq = uint32(std::strtoul(body.substr(2, pos1 - 2).c_str(), nullptr, 16));
+    const uint32 idx = uint32(std::strtoul(body.substr(pos1 + 1, pos2 - pos1 - 1).c_str(), nullptr, 10));
+    const uint32 tot = uint32(std::strtoul(body.substr(pos2 + 1, pos3 - pos2 - 1).c_str(), nullptr, 10));
+    std::string  mtype = body.substr(pos3 + 1, pos4 - pos3 - 1);
+    std::string  payload = body.substr(pos4 + 1);
+
+    if (seq == 0 || idx == 0 || tot == 0 || idx > tot) return false;
+    if (payload.size() > kMaxFrameBytes) return false;
+
+    // Authorize: sender must own at least one bot — EXCEPT for a small
+    // whitelist of MTYPEs that need to work for accounts that haven't
+    // spawned anything yet (so the addon can show the alt picker and
+    // accept the first SUMMON). PING is allowed too since it's a
+    // diagnostics probe and any owner-less session can still want to
+    // verify the wire is alive.
+    if (Services::Initialized())
+    {
+        // LOGIN_REQ/LOGOUT_REQ are whitelisted alongside SUMMON: an account
+        // with zero owned bots may still log a same-account marked alt in or
+        // out (the handlers enforce same-account/ownership themselves).
+        // ROSTER_REQ too: it lists only the sender's own bots, so an account
+        // without any gets an empty roster ("0 bots") instead of silence. Dropped,
+        // the "Your bots" window said "No answer from the server (timeout)"
+        // while bots played on in the player's group (Seniron, Discord
+        // 2026-11-20, two players on one home server: most likely the bots
+        // belong to the other player's account).
+        auto owned = Services::Owners().BotsOwnedBy(sess->GetAccountId());
+        if (owned.empty()
+            && mtype != "ROSTER_REQ"
+            && mtype != "ALTS_REQ"
+            && mtype != "SUMMON"
+            && mtype != "LOGIN_REQ"
+            && mtype != "LOGOUT_REQ"
+            && mtype != "SELF"
+            && mtype != "PING"
+            && mtype != "LFG_REQ"
+            && mtype != "POP_REQ"
+            && mtype != "BOT_TRADE_VIEW"
+            && mtype != "BOT_TRADE_ACCEPT"
+            && mtype != "HIRE_REQ"
+            && mtype != "ASSIGN_REQ"
+            // ForeverBot Creator: a player with no companion yet must be able to see the options and make the first one. The
+            // rename / surname / look requests stay behind the gate (they need a companion of the caller's own anyway).
+            && mtype != "CREATOR_CAPS_REQ"
+            && mtype != "CREATOR_OPTIONS_REQ"
+            && mtype != "CREATOR_PREVIEW_REQ"
+            && mtype != "CREATOR_NAMECHECK_REQ"
+            && mtype != "CREATOR_CREATE_REQ")
+            return false;
+    }
+
+    if (tot == 1)
+    {
+        DispatchAssembled(sess, seq, mtype, payload);
+        return true;
+    }
+
+    // Multi-chunk reassembly. 'tot' is client-controlled: bound it before the
+    // allocation below (a huge value would throw bad_alloc on the world thread).
+    if (tot > kMaxReassemblyChunks)
+        return false;
+    std::lock_guard lk(g_rx_mtx);
+    ReapStaleReassemblies_locked();
+    ReassemblyKey key{ sess->GetAccountId(), seq };
+    auto& pf = g_rx[key];
+    if (pf.received == 0)
+    {
+        pf.total = tot;
+        pf.mtype = mtype;
+        pf.parts.assign(tot + 1, std::string{});
+        pf.deadline_unix = uint32_t(std::time(nullptr) + kReassemblyTtlSec);
+    }
+    if (idx >= pf.parts.size()) { g_rx.erase(key); return false; }
+    if (pf.parts[idx].empty())
+    {
+        pf.parts[idx] = std::move(payload);
+        pf.received++;
+    }
+    if (pf.received == pf.total)
+    {
+        std::string glued;
+        for (uint32 i = 1; i <= pf.total; ++i) glued.append(pf.parts[i]);
+        std::string mt = std::move(pf.mtype);
+        g_rx.erase(key);
+        DispatchAssembled(sess, seq, mt, glued);
+    }
+    return true;
+}
+
+void OnSessionLogout(uint32 sessionAccountId)
+{
+    {
+        std::lock_guard lk(g_sys_mtx);
+        g_sys_reply.erase(sessionAccountId);
+    }
+    std::lock_guard lk(g_rx_mtx);
+    for (auto it = g_rx.begin(); it != g_rx.end(); )
+    {
+        if (it->first.account_id == sessionAccountId)
+            it = g_rx.erase(it);
+        else
+            ++it;
+    }
+}
+
+} // namespace

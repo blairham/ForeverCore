@@ -33,8 +33,8 @@ so jump in:
 
 ## Branches
 
-- `forever`: the core (this branch).
-- `forever-bots`: the same core plus the optional player bots. Bots stay off until you turn them on.
+- `forever`: the core.
+- `forever-bots`: the same core plus the optional player bots (this branch). Bots stay off until you turn them on.
 
 The repack is built from a tagged `forever-bots` commit.
 
@@ -86,7 +86,8 @@ extraction, the login certificate, and how to let other people play. For a Linux
 
 ## Bots
 
-The bots are a module in `src/modules/PlayerbotV2`, on the `forever-bots` branch:
+The bots are a module in `src/modules/PlayerbotV2` (this branch). Without it, or with `Playerbot.Enable = 0`, the
+server runs exactly like `forever`.
 
 ```
 git clone -b forever-bots https://github.com/Karrz1/TrinityCore.git ForeverCore-bots
@@ -95,8 +96,15 @@ cmake --build build --config RelWithDebInfo --target worldserver
 ```
 
 Turn them on in `playerbot.conf` (`Playerbot.Enable`, `Playerbot.World.Enable`). World PvP bots and the bot chat
-program are off by default. Database setup for the bots: `src/modules/PlayerbotV2/INSTALL.md` on that branch.
+program are off by default. Database setup for the bots: [src/modules/PlayerbotV2/INSTALL.md](src/modules/PlayerbotV2/INSTALL.md).
 Other modules go in `src/modules/` too, see [src/modules/README.md](src/modules/README.md).
+
+New in 0.1.37:
+
+- `.bot lead on` / `.bot lead off`: your bot tank leads the dungeon (also the Tank leads button in the bot panel).
+- `/fb plates`: enemy nameplates only in combat (add-on option).
+- Open a trade window with one of your bots to give it items or take items from it.
+- `Playerbot.Raid.Talk` (default 1): raid chat from bots in a raid of more than 15 with a player, 0 off, 1 normal, 2 chatty.
 
 ## Thanks
 

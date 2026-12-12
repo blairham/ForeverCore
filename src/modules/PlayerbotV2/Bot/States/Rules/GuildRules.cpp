@@ -1,0 +1,1143 @@
+﻿// GuildRules - Refactor #3 pass 9. Migrates the GUILD_PLAN.md A-E rule
+// family out of the State_Idle linear cascade. Covers:
+//   - idle:guild_charter_drive (founder FSM, phases 0..5/0xFF)
+//   - idle:guild_charter_sign  (signer branch — folded under one outer
+//                                gate alongside founder, registered as
+//                                a separate rule for /whyidle clarity).
+//   - idle:guild_recruit_nearby
+//   - idle:guild_event:announce
+//   - idle:guild_event:tavern_*    (walk / dance / chat / idle)
+//   - idle:guild_event:staging_*   (walk / chat / idle)
+//   - idle:guild_chat:ding / login_greet / smalltalk / tavern_hangout
+//                            / rival_banter / quest_brag / lfm_pulse
+//   - idle:guild_recruit_channel
+//   - idle:guild_chat_babble
+//
+// All rules preserve the inline behavior verbatim (cooldowns, RNG gates,
+// faction lookups). The set_last_rule_fired tag is the legacy one for
+// /diag and /history compatibility.
+
+#include "Bot/IdleRule.h"
+#include "Group/GroupSnapshot.h"
+#include "Bot/BotAI.h"
+#include "Bot/BotSnapshotView.h"
+#include "Bot/BotIntentEmitter.h"
+#include "Bot/BotIntent.h"
+#include "Bot/BotTextMgr.h"
+#include "Services.h"
+#include "Fleet/BotGuildMgr.h"
+#include "Fleet/BotGuildEvent.h"
+#include "Bot/BotArchetype.h"
+#include "Bot/BotRegistry.h"
+#include "Util/ConfigReader.h"
+#include "Config.h"
+#include "GameTime.h"
+#include "Log.h"
+#include "Player.h"
+#include "UnitDefines.h"
+
+#include <cmath>
+#include <fmt/format.h>
+
+namespace Playerbot {
+
+namespace {
+
+// ---------- Faction helper ----------
+inline ::Playerbot::V2::BotGuildMgr::Faction FactionOf(BotSnapshotView const& s)
+{
+    return (Player::TeamForRace(s.race()) == ALLIANCE)
+        ? ::Playerbot::V2::BotGuildMgr::FACTION_ALLIANCE
+        : ::Playerbot::V2::BotGuildMgr::FACTION_HORDE;
+}
+
+// ---------- Shared "guildless + quiet" outer gate ----------
+bool GuildlessQuietGate(BotSnapshotView const& s, BotAI&, GroupSnapshotView const& g, uint32)
+{
+    if (s.raw().guild.id != 0) return false;
+    if (s.in_combat() || s.is_casting()) return false;
+    if (s.raw().movement.is_mounted) return false;
+    if (s.in_battleground() || s.is_in_dungeon()) return false;
+    return s.raw().guid.GetCounter() != 0;
+}
+
+// ---------- idle:guild_charter_drive (founder FSM) ----------
+bool CharterDriveGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildlessQuietGate(s, ai, g, now_ms)) return false;
+    const uint64 me_low = s.raw().guid.GetCounter();
+    const auto kFaction = FactionOf(s);
+    return Services::Guilds().ActiveFounderLow(kFaction) == me_low;
+}
+
+bool CharterDriveFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    const auto kFaction = FactionOf(s);
+    const uint32 now_ms = GameTime::GetGameTimeMS();
+    uint8 phase = ai.guild_charter_phase();
+
+    // Abort FSM if we exceeded the 30-min budget.
+    if (phase != 0 && phase != 0xFF && phase != 0xFE)
+    {
+        if (now_ms - ai.guild_charter_started_ms()
+            > ::Playerbot::BotAI::kGuildCharterBudgetMs)
+        {
+            TC_LOG_WARN("playerbot.v2",
+                "[CharterDrive] abort reason=budget_30min faction={} phase={} "
+                "bot_id={} elapsed_ms={}",
+                static_cast<uint32>(kFaction), uint32(phase), s.bot_id(),
+                now_ms - ai.guild_charter_started_ms());
+            Services::Guilds().OnCharterAborted(kFaction);
+            ai.clear_guild_charter();
+            phase = 0;
+        }
+    }
+
+    // Phase 0 -> 1: stamp start + find petitioner.
+    if (phase == 0)
+    {
+        if (auto const* npc = s.nearest_npc_with_flag(UNIT_NPC_FLAG_PETITIONER))
+        {
+            TC_LOG_WARN("playerbot.v2",
+                "[CharterDrive] phase 0->1 faction={} bot_id={} "
+                "petitioner_low={} entry={} npc_pos=({:.1f},{:.1f},{:.1f})",
+                static_cast<uint32>(kFaction), s.bot_id(),
+                npc->guid.GetCounter(), npc->entry, npc->x, npc->y, npc->z);
+            ai.set_guild_charter(/*phase*/ 1,
+                Services::Guilds().ActiveFounderName(kFaction),
+                npc->guid.GetCounter(),
+                now_ms);
+            phase = 1;
+        }
+        else
+        {
+            float bxd, byd, bzd; s.position(bxd, byd, bzd);
+            // Throttle to once / 5s per bot — without throttle this fires
+            // every tick while phase 0 is stuck and floods the log.
+            static thread_local uint32 s_last_log = 0;
+            if (now_ms - s_last_log > 5000)
+            {
+                s_last_log = now_ms;
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] phase 0 STUCK faction={} bot_id={} "
+                    "bot_pos=({:.1f},{:.1f},{:.1f}) nearby_friends.size={} "
+                    "(no UNIT_NPC_FLAG_PETITIONER carrier in scan)",
+                    static_cast<uint32>(kFaction), s.bot_id(),
+                    bxd, byd, bzd,
+                    uint32(s.raw().combat.nearby_friends.size()));
+            }
+        }
+    }
+
+    if (phase >= 1 && phase <= 5)
+    {
+        NearbyUnit const* pet_npc = nullptr;
+        const uint64 pinned = ai.guild_charter_petitioner_low();
+        for (auto const& u : s.raw().combat.nearby_friends)
+        {
+            if (u.guid.GetCounter() != pinned) continue;
+            if ((u.npc_flags & UNIT_NPC_FLAG_PETITIONER) == 0) continue;
+            pet_npc = &u;
+            break;
+        }
+        if (!pet_npc)
+            pet_npc = s.nearest_npc_with_flag(UNIT_NPC_FLAG_PETITIONER);
+
+        if (!pet_npc)
+        {
+            // Phase 2/5 require the petitioner Creature* in scan to
+            // interact with (buy / turn-in). Abort if we drifted
+            // outside the 40y nearby_friends radius — catches genuine
+            // petitioner-despawn vs. transient scan-window miss.
+            if (phase == 2 || phase == 5)
+            {
+                float bxd, byd, bzd; s.position(bxd, byd, bzd);
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] abort reason=no_petitioner_in_scan "
+                    "faction={} phase={} bot_id={} bot_pos=({:.1f},{:.1f},{:.1f}) "
+                    "pinned_low={} nearby_friends.size={}",
+                    static_cast<uint32>(kFaction), uint32(phase), s.bot_id(),
+                    bxd, byd, bzd, pinned,
+                    uint32(s.raw().combat.nearby_friends.size()));
+                Services::Guilds().OnCharterAborted(kFaction);
+                ai.clear_guild_charter();
+                return false;
+            }
+            // Phase 1/4: walk-to-petitioner — wait silently until we
+            // drift back into 40y scan (legacy behavior).
+            // Phase 3: wait_signatures doesn't need the petitioner;
+            // signers come to the founder, server-side accumulation.
+            // Fall through with pet_npc null; phase 3 block below
+            // handles it without dereferencing pet_npc.
+            if (phase == 1 || phase == 4)
+                return false;
+            // phase 3 falls through. Bail on the dist_sq math below.
+        }
+
+        float dist_sq = 0.0f;
+        if (pet_npc)
+        {
+            float bx2, by2, bz2; s.position(bx2, by2, bz2);
+            const float ddx = pet_npc->x - bx2,
+                        ddy = pet_npc->y - by2,
+                        ddz = pet_npc->z - bz2;
+            dist_sq = ddx*ddx + ddy*ddy + ddz*ddz;
+        }
+        constexpr float kInteract = 5.0f;
+
+        if ((phase == 1 || phase == 4) && pet_npc)
+        {
+            if (dist_sq <= kInteract * kInteract)
+            {
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] phase {}->{} (in-range, dist={:.1f}y) "
+                    "faction={} bot_id={}",
+                    uint32(phase), uint32(phase == 1 ? 2 : 5),
+                    std::sqrt(dist_sq),
+                    static_cast<uint32>(kFaction), s.bot_id());
+                ai.advance_guild_charter_phase(phase == 1 ? 2 : 5);
+            }
+            else
+            {
+                emit.move_to(pet_npc->x, pet_npc->y, pet_npc->z, /*run*/ true);
+                ai.set_last_rule_fired(phase == 1
+                    ? "idle:guild_charter_drive:walk_petitioner_out"
+                    : "idle:guild_charter_drive:walk_petitioner_back");
+                return true;
+            }
+        }
+
+        if (phase == 2)
+        {
+            const std::string name = ai.guild_charter_name();
+            if (name.empty())
+            {
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] abort reason=phase2_empty_name "
+                    "faction={} bot_id={}",
+                    static_cast<uint32>(kFaction), s.bot_id());
+                Services::Guilds().OnCharterAborted(kFaction);
+                ai.clear_guild_charter();
+                return false;
+            }
+            // Pre-flight bag-space check. BotBuyGuildCharter creates a
+            // new charter Item in the bot's inventory; if no slot is
+            // free, the buy returns BagFull, the FSM advances to phase 3
+            // anyway, and we wait 20 min for phase3 timeout before re-
+            // electing — wasting the founder slot. Abort here so the
+            // manager can elect a different founder this tick.
+            if (s.bag_free_slots() == 0)
+            {
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] abort reason=phase2_bag_full "
+                    "faction={} bot_id={} (re-election needed)",
+                    static_cast<uint32>(kFaction), s.bot_id());
+                Services::Guilds().OnCharterAborted(kFaction);
+                ai.clear_guild_charter();
+                return false;
+            }
+            TC_LOG_WARN("playerbot.v2",
+                "[CharterDrive] phase 2 EMIT buy_guild_charter "
+                "faction={} bot_id={} pet_guid_low={} name='{}'",
+                static_cast<uint32>(kFaction), s.bot_id(),
+                pet_npc->guid.GetCounter(), name);
+            emit.buy_guild_charter(pet_npc->guid, name);
+            ai.advance_guild_charter_phase(3);
+            ai.set_last_rule_fired("idle:guild_charter_drive:buy");
+            return true;
+        }
+
+        if (phase == 3)
+        {
+            const uint32 sigs = Services::Guilds()
+                .ActiveFounderSignatureCount(kFaction);
+            const uint32 required = sConfigMgr->GetIntDefault(
+                "MinPetitionSigns", 4, true);
+            if (sigs >= required)
+            {
+                ai.advance_guild_charter_phase(4);
+                ai.set_last_rule_fired("idle:guild_charter_drive:advance_to_submit");
+                return true;
+            }
+            constexpr uint32 kPhase3MaxMs = 20u * 60u * 1000u;
+            if (now_ms - ai.guild_charter_started_ms() > kPhase3MaxMs)
+            {
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] abort reason=phase3_signature_timeout "
+                    "faction={} bot_id={} sigs={}/{} elapsed_ms={}",
+                    static_cast<uint32>(kFaction), s.bot_id(), sigs, required,
+                    now_ms - ai.guild_charter_started_ms());
+                Services::Guilds().OnCharterAborted(kFaction);
+                ai.clear_guild_charter();
+                ai.set_last_rule_fired("idle:guild_charter_drive:phase3_timeout");
+                return true;
+            }
+            ai.set_last_rule_fired("idle:guild_charter_drive:wait_signatures");
+            return true;
+        }
+
+        if (phase == 5)
+        {
+            const uint64 petition_low = ai.guild_charter_petition_low();
+            if (petition_low == 0)
+            {
+                TC_LOG_WARN("playerbot.v2",
+                    "[CharterDrive] abort reason=phase5_no_petition_id "
+                    "faction={} bot_id={}",
+                    static_cast<uint32>(kFaction), s.bot_id());
+                Services::Guilds().OnCharterAborted(kFaction);
+                ai.clear_guild_charter();
+                return false;
+            }
+            emit.turnin_guild_charter(pet_npc->guid, petition_low);
+            ai.set_last_rule_fired("idle:guild_charter_drive:turnin");
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---------- idle:guild_charter_sign (signer branch) ----------
+bool CharterSignGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildlessQuietGate(s, ai, g, now_ms)) return false;
+    const uint64 me_low = s.raw().guid.GetCounter();
+    const auto kFaction = FactionOf(s);
+    const uint64 founder_low = Services::Guilds().ActiveFounderLow(kFaction);
+    return founder_low != 0 && founder_low != me_low;
+}
+
+bool CharterSignFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    const auto kFaction = FactionOf(s);
+    const uint64 founder_low = Services::Guilds().ActiveFounderLow(kFaction);
+    const uint64 petition_low =
+        Services::Guilds().ActiveFounderPetitionLow(kFaction);
+    if (petition_low == 0) return false;
+
+    for (auto const& u : s.raw().combat.nearby_friends)
+    {
+        if (u.guid.GetCounter() != founder_low) continue;
+        float bx3, by3, bz3; s.position(bx3, by3, bz3);
+        const float fdx = u.x - bx3, fdy = u.y - by3, fdz = u.z - bz3;
+        if (fdx*fdx + fdy*fdy + fdz*fdz > 30.0f * 30.0f) return false;
+
+        const uint32 sign_now_ms = GameTime::GetGameTimeMS();
+        if (ai.action_recently_tried(BotAI::ActionKind::InviteOther,
+                                     petition_low, sign_now_ms))
+            return false;
+        emit.sign_guild_charter(petition_low);
+        ai.note_action_retry(BotAI::ActionKind::InviteOther,
+                             petition_low, sign_now_ms);
+        ai.set_last_rule_fired("idle:guild_charter_sign");
+        return true;
+    }
+    return false;
+}
+
+// ---------- idle:guild_recruit_nearby ----------
+bool RecruitNearbyGate(BotSnapshotView const& s, BotAI&, GroupSnapshotView const& g, uint32)
+{
+    if (s.raw().guild.id == 0) return false;
+    // #4C: snapshot-resolved flag (builder ran IsBotManaged world-thread)
+    // replaces the prior per-tick BotGuildMgr lookup on the worker thread.
+    if (!s.guild_is_bot_managed()) return false;
+    if (s.guild_member_count() >= Services::Guilds().MaxMembersPerGuild()) return false;
+    if (s.guild_rank_id() > 1) return false;
+    if (s.in_combat() || s.is_casting() || s.raw().movement.is_mounted) return false;
+    if (s.in_battleground() || s.is_in_dungeon()) return false;
+    return true;
+}
+
+// Archetype Social-weight bias for the recruit-nearby cadence (#4C item 2).
+// Social-dominant officers (SocialGuildie etc.) recruit eagerly on every
+// eligible encounter; non-social archetypes still recruit but at a reduced
+// frequency so the guild fills organically without every officer pestering
+// every passer-by. Gated in the FIRE path so the bias only spends an RNG
+// roll when an eligible guildless target is actually about to be invited.
+inline bool RecruitArchetypeBiasPasses(BotSnapshotView const& s, BotAI& ai)
+{
+    if (s.archetype_dominant_activity() == ::Playerbot::ArchetypeActivity::Social)
+        return true;
+    // ~1-in-3 for non-social officers — keeps recruiting alive across the
+    // fleet while concentrating the bulk of invites on social archetypes.
+    return ai.rng().int_range(0, 3) == 0;
+}
+
+bool RecruitNearbyFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    const uint32 rec_now_ms = GameTime::GetGameTimeMS();
+    const uint64 rec_self_key = uint64(0xDEAD'BEEF'0000'0000ULL)
+                              | s.raw().guid.GetCounter();
+    if (ai.action_recently_tried(BotAI::ActionKind::InviteOther,
+                                  rec_self_key, rec_now_ms))
+        return false;
+
+    for (auto const& u : s.raw().combat.nearby_friends)
+    {
+        if (!u.is_player) continue;
+        if (u.guild_id != 0) continue;
+        // Real players only with PlayerbotV2.Guilds.InvitePlayers = 1 (owner decision 2026-11-03: a setting, off by default).
+        if (!Services::Config().guilds_invite_players() && !Services::Registry().has(u.guid.GetCounter())) continue;
+        if (u.level < 10) continue;
+        const uint64 tgt_low = u.guid.GetCounter();
+        if (tgt_low == s.raw().guid.GetCounter()) continue;
+
+        if (ai.action_recently_tried(BotAI::ActionKind::InviteOther,
+                                      tgt_low, rec_now_ms))
+            continue;
+
+        float bx4, by4, bz4; s.position(bx4, by4, bz4);
+        const float rdx = u.x - bx4, rdy = u.y - by4, rdz = u.z - bz4;
+        if (rdx*rdx + rdy*rdy + rdz*rdz > 30.0f * 30.0f) continue;
+
+        // Archetype Social-weight bias: a non-social officer skips this
+        // encounter most of the time (still stamps the target cooldown so
+        // we don't immediately re-roll the same bot next tick).
+        if (!RecruitArchetypeBiasPasses(s, ai))
+        {
+            ai.note_action_retry(BotAI::ActionKind::InviteOther,
+                                 tgt_low, rec_now_ms);
+            continue;
+        }
+
+        emit.recruit_to_guild(tgt_low);
+        ai.note_action_retry(BotAI::ActionKind::InviteOther,
+                             tgt_low, rec_now_ms);
+        ai.note_action_retry(BotAI::ActionKind::InviteOther,
+                             rec_self_key, rec_now_ms);
+        ai.set_last_rule_fired("idle:guild_recruit_nearby");
+        return true;
+    }
+    return false;
+}
+
+// ---------- Shared guild-chat outer gate ----------
+bool GuildChatQuietGate(BotSnapshotView const& s, BotAI&, GroupSnapshotView const& g, uint32)
+{
+    if (s.guild_id() == 0) return false;
+    // #4C: snapshot-resolved flag replaces the per-tick worker-thread lookup.
+    if (!s.guild_is_bot_managed()) return false;
+    if (!s.is_alive()) return false;
+    if (s.in_combat() || s.is_casting()) return false;
+    if (s.in_battleground() || s.is_in_dungeon()) return false;
+    return true;
+}
+
+// Migration 0067 moved the chat pools below into the shared text table (guild_* keys), so a realm
+// can rewrite guild speech without rebuilding. GuildLine returns a table line for `key` when the
+// table carries any; a `pool` line otherwise (placeholders filled the same way), so a server
+// without the rows talks exactly as before.
+std::string GuildLine(char const* key, BotAI& ai, char const* const* pool, size_t pool_n,
+                      TextPlaceholders const& ph = {})
+{
+    if (std::string line = BotTextMgr::instance().Get(key, ph); !line.empty())
+        return line;
+    std::string line = pool[ai.rng().int_range(0, int32_t(pool_n))];
+    BotTextMgr::Fill(line, ph);
+    return line;
+}
+
+// A /g line needs a real guild member online to hear it: without one, guild chat is bots talking to an
+// empty channel — the gate stays closed so the line waits for an audience instead of being spent unheard.
+// RecruitChannelGate keeps the plain QuietGate on purpose: its post goes to a public channel, where
+// recruiting for a bot-only guild is the point. The event HoldGates keep it too: the gathering itself
+// still happens, only the chatter waits.
+bool GuildChatAudienceGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatQuietGate(s, ai, g, now_ms)) return false;
+    return s.guild_online_human_member_count() > 0;
+}
+
+// ---------- idle:guild_chat:ding ----------
+bool ChatDingGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    return s.level() > ai.guild_chat_last_ding_level();
+}
+
+bool ChatDingFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    if (ai.guild_chat_last_ding_level() == 0)
+    {
+        // First-time stamp; don't announce.
+        ai.set_guild_chat_last_ding_level(s.level());
+        return false;
+    }
+    static constexpr char const* kDingVariants[] = {
+        "Ding %my_level!", "%my_level achieved", "hit %my_level :)", "Level %my_level!", "ding %my_level",
+    };
+    emit.guild_chat(GuildLine("guild_ding", ai, kDingVariants, std::size(kDingVariants),
+                              { { "%my_level", std::to_string(s.level()) } }));
+    // Party-chat ding is handled separately in BotAI::tick (the
+    // pending_ding_level_ stagger path) — don't double-emit here.
+    ai.set_guild_chat_last_ding_level(s.level());
+    ai.set_last_rule_fired("idle:guild_chat:ding");
+    return true;
+}
+
+// ---------- idle:guild_chat:login_greet ----------
+bool ChatLoginGreetGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    return ai.guild_chat_login_greeted_ms() == 0 &&
+           s.guild_online_member_count() >= 2;
+}
+
+bool ChatLoginGreetFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    static constexpr char const* kGreetVariants[] = {
+        "hi all", "hey :)", "o/", "hello!", "evening", "yo",
+        "hi guild", "hey hey", "o/ everyone", "back online",
+    };
+    emit.guild_chat(GuildLine("guild_login_greet", ai, kGreetVariants, std::size(kGreetVariants)));
+    ai.note_guild_chat_login_greet(GameTime::GetGameTimeMS());
+    (void)s;
+    ai.set_last_rule_fired("idle:guild_chat:login_greet");
+    return true;
+}
+
+// ---------- idle:guild_chat:smalltalk ----------
+bool ChatSmalltalkGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    if (s.guild_online_member_count() < 3) return false;
+    const uint32 gc_now_ms = GameTime::GetGameTimeMS();
+    if (ai.guild_chat_last_smalltalk_ms() != 0 &&
+        gc_now_ms - ai.guild_chat_last_smalltalk_ms() <= 30u * 60u * 1000u)
+        return false;
+    return ai.rng().int_range(0, 100) == 0;
+}
+
+bool ChatSmalltalkFire(BotSnapshotView const&, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    static constexpr char const* kSmalltalkVariants[] = {
+        "anyone need help with anything?", "what's good tonight folks",
+        "soloing this is rough", "anyone running dungeons?",
+        "pulled too much again, classic", "where is everyone leveling?",
+        "the new patch feels good", "anyone got mats to spare?",
+        "drinking tea, brb", "good run earlier, ty",
+        "checking AH brb", "this zone is gorgeous",
+        "lf groupmates for tonight", "back from a break, hi all",
+        "rolling around questing", "anyone seen [redacted-name] online?",
+        "love this server", "phase is acting weird, anyone else?",
+        "great patch notes today", "stretch break",
+        "tea then back to grinding", "anyone need a port?",
+        "this mount drop is brutal", "looking for a leveling buddy",
+        "kicking back, easy night", "anyone want to chain quests?",
+        "this rep grind...", "soloing dungeons for chests",
+        "wow my repair bill", "good music tonight, share recs",
+    };
+    emit.guild_chat(GuildLine("guild_smalltalk", ai, kSmalltalkVariants, std::size(kSmalltalkVariants)));
+    ai.note_guild_chat_smalltalk(GameTime::GetGameTimeMS());
+    ai.set_last_rule_fired("idle:guild_chat:smalltalk");
+    return true;
+}
+
+// ---------- idle:guild_chat:tavern_hangout ----------
+bool ChatTavernHangoutGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    // The cluster check below confirms 2+ guildmates are physically nearby — those can all be bots.
+    const uint32 gc_now_ms = GameTime::GetGameTimeMS();
+    if (ai.guild_chat_last_hangout_ms() != 0 &&
+        gc_now_ms - ai.guild_chat_last_hangout_ms() <= 60u * 60u * 1000u)
+        return false;
+    uint32 cluster = 0;
+    for (auto const& u : s.raw().combat.nearby_friends)
+    {
+        if (!u.is_player) continue;
+        if (u.guild_id != s.guild_id()) continue;
+        if (u.guid == s.raw().guid) continue;
+        ++cluster;
+        if (cluster >= 2) break;
+    }
+    return cluster >= 2 && ai.rng().int_range(0, 50) == 0;
+}
+
+bool ChatTavernHangoutFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    const auto kHFaction = FactionOf(s);
+    char const* venue = (kHFaction == ::Playerbot::V2::BotGuildMgr::FACTION_ALLIANCE)
+        ? "Pig & Whistle" : "Wyvern's Tail";
+    static constexpr char const* kHangoutLine[] = { "anyone want to hit the tavern? %venue" };
+    emit.guild_chat(GuildLine("guild_tavern_hangout", ai, kHangoutLine, std::size(kHangoutLine), { { "%venue", venue } }));
+    ai.note_guild_chat_hangout(GameTime::GetGameTimeMS());
+    ai.set_last_rule_fired("idle:guild_chat:tavern_hangout");
+    return true;
+}
+
+// ---------- idle:guild_chat:rival_banter ----------
+bool ChatRivalBanterGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    if (s.guild_rival_id() == 0) return false;
+    const uint32 gc_now_ms = GameTime::GetGameTimeMS();
+    if (ai.guild_chat_last_smalltalk_ms() != 0 &&
+        gc_now_ms - ai.guild_chat_last_smalltalk_ms() <= 30u * 60u * 1000u)
+        return false;
+    for (auto const& u : s.raw().combat.nearby_friends)
+    {
+        if (!u.is_player) continue;
+        if (u.guild_id != s.guild_rival_id()) continue;
+        return ai.rng().int_range(0, 30) == 0;
+    }
+    return false;
+}
+
+bool ChatRivalBanterFire(BotSnapshotView const&, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    static constexpr char const* kRivalLines[] = {
+        "rival guild spotted", "show them how it's done",
+        "they think they're tough", "second place again",
+        "watch the rivals here", "let's outperform them",
+        "rival in sight, on guard", "amateurs",
+    };
+    emit.guild_chat(GuildLine("guild_rival", ai, kRivalLines, std::size(kRivalLines)));
+    ai.note_guild_chat_smalltalk(GameTime::GetGameTimeMS());
+    ai.set_last_rule_fired("idle:guild_chat:rival_banter");
+    return true;
+}
+
+// ---------- idle:guild_chat:quest_brag ----------
+bool ChatQuestBragGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    const uint16 quest_count_now = s.completed_quest_count();
+    if (ai.guild_chat_last_seen_quest_count() == 0xFFFF)
+    {
+        ai.set_guild_chat_last_seen_quest_count(quest_count_now);
+        return false;
+    }
+    if (quest_count_now <= ai.guild_chat_last_seen_quest_count()) return false;
+    const uint32 gc_now_ms = GameTime::GetGameTimeMS();
+    if (ai.guild_chat_last_brag_ms() != 0 &&
+        gc_now_ms - ai.guild_chat_last_brag_ms() <= 10u * 60u * 1000u)
+    {
+        // Update tracker even if we skip — don't re-evaluate same transition.
+        ai.set_guild_chat_last_seen_quest_count(quest_count_now);
+        return false;
+    }
+    if (ai.rng().int_range(0, 10) != 0)
+    {
+        ai.set_guild_chat_last_seen_quest_count(quest_count_now);
+        return false;
+    }
+    return true;
+}
+
+bool ChatQuestBragFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    ai.set_guild_chat_last_seen_quest_count(s.completed_quest_count());
+    static constexpr char const* kBragVariants[] = {
+        "another one down", "just finished a quest",
+        "feeling productive tonight", "quest log getting lighter",
+        "another tick on the list", "ding XP",
+        "easy gold", "quest hub clear",
+        "love a good quest chain", "rolling through quests",
+    };
+    emit.guild_chat(GuildLine("guild_quest_brag", ai, kBragVariants, std::size(kBragVariants)));
+    ai.note_guild_chat_brag(GameTime::GetGameTimeMS());
+    ai.set_last_rule_fired("idle:guild_chat:quest_brag");
+    return true;
+}
+
+// ---------- idle:guild_chat:lfm_pulse ----------
+bool ChatLfmPulseGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    const uint32 gc_now_ms = GameTime::GetGameTimeMS();
+    if (!s.lfg_in_queue())
+    {
+        // Clear tracker on exit so next queue cycle measures from scratch.
+        if (ai.guild_chat_lfg_queue_entered_ms() != 0)
+            ai.set_guild_chat_lfg_queue_entered_ms(0);
+        return false;
+    }
+    if (ai.guild_chat_lfg_queue_entered_ms() == 0)
+        ai.set_guild_chat_lfg_queue_entered_ms(gc_now_ms);
+    const uint32 queued_for_ms = gc_now_ms - ai.guild_chat_lfg_queue_entered_ms();
+    const bool over_threshold = queued_for_ms > 2u * 60u * 1000u;
+    const bool cooldown_ok =
+        ai.guild_chat_last_lfm_ms() == 0 ||
+        gc_now_ms - ai.guild_chat_last_lfm_ms() > 60u * 1000u;
+    return over_threshold && cooldown_ok;
+}
+
+bool ChatLfmPulseFire(BotSnapshotView const&, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    static constexpr char const* kLfmLine[] = { "LFM for a dungeon, anyone?" };
+    emit.guild_chat(GuildLine("guild_lfm", ai, kLfmLine, std::size(kLfmLine)));
+    ai.note_guild_chat_lfm(GameTime::GetGameTimeMS());
+    ai.set_last_rule_fired("idle:guild_chat:lfm_pulse");
+    return true;
+}
+
+// ---------- idle:guild_event:announce ----------
+bool EventAnnounceGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    return s.guild_has_pending_callout() && s.guild_rank_id() <= 1;
+}
+
+bool EventAnnounceFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    ::Playerbot::V2::GuildEventKind k = ::Playerbot::V2::GuildEventKind::None;
+    uint16_t mins_until = 0;
+    Services::Guilds().ConsumePendingCallout(s.guild_id(), k, mins_until);
+    if (k == ::Playerbot::V2::GuildEventKind::None) return false;
+    char const* event_label = "Event";
+    switch (k)
+    {
+        case ::Playerbot::V2::GuildEventKind::TavernParty:  event_label = "Tavern party"; break;
+        case ::Playerbot::V2::GuildEventKind::RaidNight:    event_label = "Raid night"; break;
+        case ::Playerbot::V2::GuildEventKind::DungeonNight: event_label = "Dungeon night"; break;
+        case ::Playerbot::V2::GuildEventKind::BgNight:      event_label = "BG night"; break;
+        default: break;
+    }
+    std::string line = BotTextMgr::instance().Get("guild_event_announce",
+        { { "%event_label", event_label }, { "%mins_until", std::to_string(mins_until) } });
+    if (line.empty())
+        line = fmt::format("{} starts in {} min!", event_label, mins_until);
+    emit.guild_chat(std::move(line));
+    ai.set_last_rule_fired("idle:guild_event:announce");
+    return true;
+}
+
+// ---------- guild events: who goes, and where each bot stands ----------
+// A guild event gathers the members who are already in the capital (TavernSpot::zone_id): it never pulls a bot out of its questing
+// zone. Raid / dungeon / BG nights take the level brackets their group forming uses (BotGuildEventScheduler: 60 / 15 / 10).
+// Each bot has its own place in a ring round the spot, by its id, so the guild stands about the square (and out of the fountain)
+// instead of in one heap.
+//
+// Two rules per event. The hold rule (no throttle) owns the bot's movement while the event runs: it walks the bot to its place and
+// keeps it there every tick. Before, the one rule was looked at every 5 s, and in between the bot's own town errand walked it away
+// again, so it ran to and fro across the square (Stormwind BG night 2026-11-06). The throttled rule only adds the emotes and the
+// guild chat once the bot is in its place, at the rates they always had.
+struct EventPlace
+{
+    ::Playerbot::V2::TavernSpot const* spot = nullptr;
+    float x = 0.f, y = 0.f, z = 0.f;
+    float dist = 0.f;   // from the bot to its place, 2D
+};
+
+bool GuildEventPlace(BotSnapshotView const& s, bool tavern, EventPlace& out)
+{
+    using ::Playerbot::V2::GuildEventKind;
+    uint8 const kind = s.guild_active_event_kind();
+    uint8 min_level = 0;
+    if (tavern)
+    {
+        if (kind != static_cast<uint8>(GuildEventKind::TavernParty)) return false;
+    }
+    else if (kind == static_cast<uint8>(GuildEventKind::RaidNight))    min_level = 60;
+    else if (kind == static_cast<uint8>(GuildEventKind::DungeonNight)) min_level = 15;
+    else if (kind == static_cast<uint8>(GuildEventKind::BgNight))      min_level = 10;
+    else return false;
+    if (s.level() < min_level) return false;
+
+    int const faction = static_cast<int>(FactionOf(s));
+    auto const& spot = tavern ? ::Playerbot::V2::kFactionTavern[faction] : ::Playerbot::V2::kFactionStaging[faction];
+    if (s.map_id() != spot.map_id || s.zone_id() != spot.zone_id) return false;
+
+    // Inside the tavern the ring is small; the square takes a wider one.
+    float const r_min = tavern ? 1.5f : 6.0f, r_max = tavern ? 6.0f : 14.0f;
+    uint64 h = (uint64(s.bot_id()) + 1u) * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 29;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 32;
+    float const angle = float(h % 3600u) * (6.2831853f / 3600.0f);
+    float const r = r_min + float((h >> 20) % 1000u) * ((r_max - r_min) / 1000.0f);
+    out.spot = &spot;
+    out.x = spot.x + r * std::cos(angle);
+    out.y = spot.y + r * std::sin(angle);
+    out.z = spot.z;
+    float bx, by, bz;
+    s.position(bx, by, bz);
+    out.dist = std::hypot(out.x - bx, out.y - by);
+    return true;
+}
+
+constexpr float kEventPlaceReach = 2.5f;
+
+// ---------- idle:guild_event:tavern_hold / staging_hold ----------
+bool EventTavernHoldGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    EventPlace p;
+    return GuildChatQuietGate(s, ai, g, now_ms) && GuildEventPlace(s, /*tavern*/ true, p);
+}
+
+bool EventStagingHoldGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    EventPlace p;
+    return GuildChatQuietGate(s, ai, g, now_ms) && GuildEventPlace(s, /*tavern*/ false, p);
+}
+
+bool EventHoldMove(BotSnapshotView const& s, BotAI& ai, BotIntentEmitter& emit, bool tavern)
+{
+    EventPlace p;
+    if (!GuildEventPlace(s, tavern, p)) return false;
+    if (p.dist > kEventPlaceReach)
+    {
+        emit.move_to(p.x, p.y, p.z, /*run=*/p.dist > 30.0f);
+        ai.set_last_rule_fired(tavern ? "idle:guild_event:tavern_walk" : "idle:guild_event:staging_walk");
+        return true;
+    }
+    ai.set_last_rule_fired(tavern ? "idle:guild_event:tavern_hold" : "idle:guild_event:staging_hold");
+    return true;
+}
+
+bool EventTavernHoldFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32)
+{
+    return EventHoldMove(s, ai, emit, /*tavern*/ true);
+}
+
+bool EventStagingHoldFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32)
+{
+    return EventHoldMove(s, ai, emit, /*tavern*/ false);
+}
+
+// ---------- idle:guild_event:tavern (dance / chat, in its place) ----------
+bool EventTavernGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    // The dance is seen by anyone in the tavern, so it keeps the plain QuietGate; only the /g line
+    // in EventTavernFire waits for a human guildmate.
+    if (!GuildChatQuietGate(s, ai, g, now_ms)) return false;
+    EventPlace p;
+    return GuildEventPlace(s, /*tavern*/ true, p) && p.dist <= kEventPlaceReach;
+}
+
+bool EventTavernFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32)
+{
+    static constexpr uint32 kPartyEmotes[] = {
+        10, 4, 3, 5, 71,
+    };
+    const int32_t n_em = sizeof(kPartyEmotes) / sizeof(*kPartyEmotes);
+    if (ai.rng().int_range(0, 6) == 0)
+    {
+        const size_t ei = static_cast<size_t>(ai.rng().int_range(0, n_em));
+        emit.emit(PerformEmoteIntent{kPartyEmotes[ei], ObjectGuid::Empty});
+        ai.set_last_rule_fired("idle:guild_event:tavern_dance");
+        return true;
+    }
+    if (s.guild_online_human_member_count() > 0 && ai.rng().int_range(0, 20) == 0)
+    {
+        static constexpr char const* kPartyChat[] = {
+            "this is fun", "cheers everyone", "/dance",
+            "best night of the week", "love these party nights",
+            "more people should hit the tavern", "great turnout",
+            "tavern night incoming", "rolling tipsy", "/toast",
+        };
+        emit.guild_chat(GuildLine("guild_tavern_chat", ai, kPartyChat, std::size(kPartyChat)));
+        ai.set_last_rule_fired("idle:guild_event:tavern_chat");
+        return true;
+    }
+    return false;   // nothing to add this time: the hold rule keeps the bot in its place
+}
+
+// ---------- idle:guild_event:staging (chat, in its place) ----------
+bool EventStagingGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatAudienceGate(s, ai, g, now_ms)) return false;
+    EventPlace p;
+    return GuildEventPlace(s, /*tavern*/ false, p) && p.dist <= kEventPlaceReach;
+}
+
+bool EventStagingFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32)
+{
+    const uint8 active_kind = s.guild_active_event_kind();
+    if (ai.rng().int_range(0, 30) == 0)
+    {
+        static constexpr char const* kGeneric[] = { "anyone joining?" };
+        static constexpr char const* kRaidLines[] = {
+            "raid night, who's in?", "rolling for raid spots",
+            "/g raid in 10", "looking for one more dps",
+            "loot reservations open",
+        };
+        static constexpr char const* kDungeonLines[] = {
+            "dungeon night, who's down?", "lf2m for keys",
+            "let's chain some 5-mans", "got a healer?",
+            "rolling tank dual spec",
+        };
+        static constexpr char const* kBgLines[] = {
+            "BG night! /join wsg", "premade rolling",
+            "honor cap incoming", "anyone seen the queue times?",
+            "rated arena later maybe",
+        };
+        char const* key = "guild_staging_generic";
+        char const* const* pool = kGeneric;
+        size_t pool_n = 1;
+        if (active_kind == static_cast<uint8>(::Playerbot::V2::GuildEventKind::RaidNight))
+        {
+            key = "guild_staging_raid"; pool = kRaidLines; pool_n = std::size(kRaidLines);
+        }
+        else if (active_kind == static_cast<uint8>(::Playerbot::V2::GuildEventKind::DungeonNight))
+        {
+            key = "guild_staging_dungeon"; pool = kDungeonLines; pool_n = std::size(kDungeonLines);
+        }
+        else if (active_kind == static_cast<uint8>(::Playerbot::V2::GuildEventKind::BgNight))
+        {
+            key = "guild_staging_bg"; pool = kBgLines; pool_n = std::size(kBgLines);
+        }
+        emit.guild_chat(GuildLine(key, ai, pool, pool_n));
+        ai.set_last_rule_fired("idle:guild_event:staging_chat");
+        return true;
+    }
+    return false;   // nothing to add this time: the hold rule keeps the bot in its place
+}
+
+// ---------- idle:guild_recruit_channel ----------
+bool RecruitChannelGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+{
+    if (!GuildChatQuietGate(s, ai, g, now_ms)) return false;
+    if (s.guild_rank_id() > 1) return false;
+    if (s.guild_member_count() >= Services::Guilds().MaxMembersPerGuild()) return false;
+    if (!Services::Guilds().RecruitmentChannelEnabled()) return false;
+    return ai.rng().int_range(0, 20) == 0;
+}
+
+bool RecruitChannelFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    const uint32 chan_now_ms = GameTime::GetGameTimeMS();
+    if (!Services::Guilds().TryClaimRecruitChannelPost(s.guild_id(), chan_now_ms))
+        return false;
+    emit.guild_recruit_channel_post();
+    ai.set_last_rule_fired("idle:guild_recruit_channel");
+    return true;
+}
+
+// ---------- idle:guild_chat_babble ----------
+bool ChatBabbleGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32)
+{
+    if (!s.in_guild()) return false;
+    // SC-P3c: babble is the lowest-value self-initiated ambient guild
+    // chatter. Suppress it entirely when no human guildmate is online —
+    // a bot-only guild filling /g with "Hey everyone!" every 30 min is
+    // pure noise (and a tell). Reactive announces stay unconditional.
+    if (s.guild_online_human_member_count() < 1) return false;
+    if (ai.personality().verbosity == Verbosity::Silent) return false;
+    if (ai.personality().verbosity == Verbosity::Terse) return false;
+    if (s.is_moving() || s.in_combat() || s.is_casting()) return false;
+    if (s.raw().movement.is_mounted) return false;
+
+    constexpr uint32 kBabbleThrottleMs = 30u * 60u * 1000u;
+    const uint32 now_ms = s.published_at_ms();
+    if (ai.last_guild_babble_ms() == 0)
+    {
+        const uint32 stagger = (s.bot_id() * 9173u) % kBabbleThrottleMs;
+        const uint32 base = now_ms > kBabbleThrottleMs
+                            ? now_ms - kBabbleThrottleMs
+                            : 0u;
+        ai.set_last_guild_babble_ms(base + stagger);
+    }
+    const uint32 last_babble = ai.last_guild_babble_ms();
+    return now_ms != 0 && now_ms >= last_babble &&
+           (now_ms - last_babble) >= kBabbleThrottleMs;
+}
+
+bool ChatBabbleFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, BotIntentEmitter& emit, uint32)
+{
+    constexpr uint32 kBabbleThrottleMs = 30u * 60u * 1000u;
+    const uint32 now_ms = s.published_at_ms();
+    constexpr char const* kPhrases[] = {
+        "Hey everyone!",
+        "anyone need a hand with anything?",
+        "Got some good loot today.",
+        "Anyone running dungeons later?",
+        "Crafting reagents up in the bank if anyone needs them.",
+        "Who's online tonight?",
+        "lfg if anyone wants to group",
+        "How's everyone doing?",
+        "Just dinged again — slow grind.",
+        "Hope to see folks at the next raid night.",
+    };
+    std::string line = BotTextMgr::instance().Get("guild_babble");
+    if (line.empty())
+    {
+        // No table rows: the builtin pool, with its deterministic per-bot pick kept as it was.
+        constexpr uint32 kPoolSize = sizeof(kPhrases) / sizeof(kPhrases[0]);
+        const uint32 bucket = now_ms / kBabbleThrottleMs;
+        line = kPhrases[(s.bot_id() ^ bucket) % kPoolSize];
+    }
+    emit.emit(ChatIntent{GuildChatIntent{std::move(line)}});
+    ai.set_last_guild_babble_ms(now_ms);
+    ai.set_last_rule_fired("idle:guild_chat_babble");
+    return true;
+}
+
+} // anonymous namespace
+
+void RegisterGuildRules(IdleRuleRegistry& r)
+{
+    // All guild rules are social/utility — internal stamps already
+    // throttle the actual fire cadence to minute+ scale (CharterDrive
+    // FSM steps every few seconds; chat banter and event rules use
+    // RNG-rolled cooldowns; recruit rules walk nearby_friends once per
+    // few seconds at most). Adding coarse min_interval_ms here saves
+    // the per-tick gate eval (which still scans bot state + RNG-rolls)
+    // for the 30-150 ticks/min where the internal stamp would have
+    // returned false anyway. Per IdleRule perf audit 2026-05-21.
+
+    // ----- Charter family (highest priority within guild rules) -----
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_charter_drive";
+        rule.priority = 348;
+        rule.gate     = &CharterDriveGate;
+        rule.fire     = &CharterDriveFire;
+        // Charter FSM steps every few seconds; 2s throttle is below
+        // the phase-transition cadence so progress isn't delayed.
+        rule.min_interval_ms = 2000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_charter_sign";
+        rule.priority = 346;
+        rule.gate     = &CharterSignGate;
+        rule.fire     = &CharterSignFire;
+        rule.min_interval_ms = 3000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_recruit_nearby";
+        rule.priority = 344;
+        rule.gate     = &RecruitNearbyGate;
+        rule.fire     = &RecruitNearbyFire;
+        // Walks nearby_friends each gate; 5s throttle saves the scan.
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    // ----- Chat suite -----
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:ding";
+        rule.priority = 340;
+        rule.gate     = &ChatDingGate;
+        rule.fire     = &ChatDingFire;
+        rule.min_interval_ms = 3000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:login_greet";
+        rule.priority = 338;
+        rule.gate     = &ChatLoginGreetGate;
+        rule.fire     = &ChatLoginGreetFire;
+        rule.min_interval_ms = 3000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:smalltalk";
+        rule.priority = 336;
+        rule.gate     = &ChatSmalltalkGate;
+        rule.fire     = &ChatSmalltalkFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:tavern_hangout";
+        rule.priority = 334;
+        rule.gate     = &ChatTavernHangoutGate;
+        rule.fire     = &ChatTavernHangoutFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:rival_banter";
+        rule.priority = 332;
+        rule.gate     = &ChatRivalBanterGate;
+        rule.fire     = &ChatRivalBanterFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:quest_brag";
+        rule.priority = 330;
+        rule.gate     = &ChatQuestBragGate;
+        rule.fire     = &ChatQuestBragFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat:lfm_pulse";
+        rule.priority = 328;
+        rule.gate     = &ChatLfmPulseGate;
+        rule.fire     = &ChatLfmPulseFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    // ----- Event family -----
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_event:announce";
+        rule.priority = 326;
+        rule.gate     = &EventAnnounceGate;
+        rule.fire     = &EventAnnounceFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_event:tavern";
+        rule.priority = 324;
+        rule.gate     = &EventTavernGate;
+        rule.fire     = &EventTavernFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_event:staging";
+        rule.priority = 322;
+        rule.gate     = &EventStagingGate;
+        rule.fire     = &EventStagingFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    // Below the emote / chat rules above, unthrottled: they own the bot's movement while an event runs (see GuildEventPlace).
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_event:tavern_hold";
+        rule.priority = 321;
+        rule.gate     = &EventTavernHoldGate;
+        rule.fire     = &EventTavernHoldFire;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_event:staging_hold";
+        rule.priority = 321;
+        rule.gate     = &EventStagingHoldGate;
+        rule.fire     = &EventStagingHoldFire;
+        r.register_rule(std::move(rule));
+    }
+    // ----- Recruit channel -----
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_recruit_channel";
+        rule.priority = 320;
+        rule.gate     = &RecruitChannelGate;
+        rule.fire     = &RecruitChannelFire;
+        rule.min_interval_ms = 5000;
+        r.register_rule(std::move(rule));
+    }
+    // ----- Babble (low ambient priority) -----
+    {
+        IdleRule rule;
+        rule.name     = "idle:guild_chat_babble";
+        rule.priority = 250;
+        rule.gate     = &ChatBabbleGate;
+        rule.fire     = &ChatBabbleFire;
+        rule.min_interval_ms = 10000;
+        r.register_rule(std::move(rule));
+    }
+}
+
+} // namespace Playerbot

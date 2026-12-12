@@ -51,7 +51,7 @@ kubectl --context kind-wow-forever -n forever create configmap overrides   --fro
 kubectl --context kind-wow-forever -n forever apply -f k8s/forever.yaml
 ```
 
-The first worldserver start imports the world DB (a few minutes): watch
+The first worldserver start imports the world DB and the bots' `playerbot` DB (a few minutes): watch
 `kubectl --context kind-wow-forever -n forever logs -f deploy/worldserver`.
 
 ## Play
@@ -60,6 +60,24 @@ The game ports are on `127.0.0.1` (1119/8081/8085), same as compose, so the laun
 (the hosts entry `trinity.actual.battle.net -> 127.0.0.1` and the trusted CA still apply). Without the website,
 create accounts from the worldserver console (`kubectl attach -it deploy/worldserver`, then
 `bnetaccount create mail@example.com Password`).
+
+## Bots
+
+The image has the PlayerbotV2 bots built in (see `../README.md`, "Bots").
+
+- **A MySQL volume from before the bots** has no `playerbot` database (`mysql-init` only runs on an empty volume).
+  Create it once, then restart the worldserver, which imports it:
+  ```sh
+  kubectl --context kind-wow-forever -n forever exec mysql-0 -- sh -c \
+    'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS playerbot; GRANT ALL ON playerbot.* TO \`trinity\`@\`%\`;"'
+  ```
+- **Bot settings**: `Key = Value` lines in `overrides/worldserver.conf` (the `overrides` ConfigMap), then
+  `kubectl rollout restart deploy/worldserver`.
+- **Bot chat**: the worldserver pod has a `bot-bridge` sidecar (image `forever-bot-bridge:latest`, built with
+  `docker build --target bot-bridge -f Dockerfile ..` and `kind load`ed like the server image). It asks
+  `BOT_BRIDGE_URL` / `BOT_BRIDGE_MODEL` in `forever-env`: by default the Mac's Ollama at `host.lima.internal:11434`
+  (reaches the Mac's 127.0.0.1, so Ollama needs no `OLLAMA_HOST` change), model `forevercore-bots`, which the
+  launcher's Bots tab creates. Bots keep their personas and memories in the `bot-bridge` volume.
 
 ## Notes
 
