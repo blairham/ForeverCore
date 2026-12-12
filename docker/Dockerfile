@@ -64,6 +64,15 @@ RUN curl -fL --retry 3 -o tdb.7z "${TDB_URL}" \
     && ! grep -l 'DEFINER=' /tdb/*.sql \
     && ls -la /tdb
 
+############################ bot bridge ############################
+# Karrz1's bot bridge (PlayerbotV2): reads the worldserver's bridge folder, asks a language model on an OpenAI-style
+# service (Ollama) what each bot says and does, writes the answers back. Standard library only.
+#   docker build --target bot-bridge -f docker/Dockerfile .
+FROM python:3.12-slim AS bot-bridge
+COPY src/modules/PlayerbotV2/tools/bot_bridge_ollama.py /app/bot_bridge_ollama.py
+ENV PYTHONUNBUFFERED=1
+ENTRYPOINT ["python", "/app/bot_bridge_ollama.py"]
+
 ############################ runtime ############################
 FROM ubuntu:${UBUNTU_VERSION}
 

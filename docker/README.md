@@ -71,9 +71,11 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
   `account set gmlevel <account> 3 -1`. Hired bots (Sellsword Captains beside innkeepers) work for everyone.
 - **Add-ons**: players need `ForeverBots` (and its companions) in `_forever_/Interface/AddOns`; the image carries the
   matching ones in `/opt/trinitycore/addons`.
-- **Chat model** (optional): set `PLAYERBOT_CHAT_MODEL` (e.g. `llama3.2:3b`) and bots answer what players say with a
-  model on an [Ollama](https://ollama.com) server at `PLAYERBOT_CHAT_HOST:PLAYERBOT_CHAT_PORT` (default: the Docker
-  host). Ollama must listen on an address the container reaches (`OLLAMA_HOST=0.0.0.0`).
+- **Bot chat** (`BOT_BRIDGE=1`, the default): the `bot-bridge` service runs Karrz1's bot bridge
+  (`src/modules/PlayerbotV2/BOT_BRIDGE.md`): players talk to bots and bots answer and act through a language model on an
+  OpenAI-style service, `BOT_BRIDGE_URL` with model `BOT_BRIDGE_MODEL` (default: Ollama on the Docker host, model
+  `forevercore-bots`, which the ForeverCoreClient launcher's Bots tab sets up). Without a reachable model the bots
+  answer with fixed lines. `BOT_SWEARING=1` lets them swear (rude words only).
 
 ## Good to know
 

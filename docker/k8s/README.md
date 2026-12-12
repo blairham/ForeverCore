@@ -73,9 +73,11 @@ The image has the PlayerbotV2 bots built in (see `../README.md`, "Bots").
   ```
 - **Bot settings**: `Key = Value` lines in `overrides/worldserver.conf` (the `overrides` ConfigMap), then
   `kubectl rollout restart deploy/worldserver`.
-- **Chat model**: `PLAYERBOT_CHAT_MODEL` in `forever-env` (e.g. `llama3.2:3b`). The default host,
-  `host.lima.internal`, is the Mac running colima; start Ollama there with `OLLAMA_HOST=0.0.0.0 ollama serve` so
-  the cluster can reach it.
+- **Bot chat**: the worldserver pod has a `bot-bridge` sidecar (image `forever-bot-bridge:latest`, built with
+  `docker build --target bot-bridge -f Dockerfile ..` and `kind load`ed like the server image). It asks
+  `BOT_BRIDGE_URL` / `BOT_BRIDGE_MODEL` in `forever-env`: by default the Mac's Ollama at `host.lima.internal:11434`
+  (reaches the Mac's 127.0.0.1, so Ollama needs no `OLLAMA_HOST` change), model `forevercore-bots`, which the
+  launcher's Bots tab creates. Bots keep their personas and memories in the `bot-bridge` volume.
 
 ## Notes
 

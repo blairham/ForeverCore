@@ -62,22 +62,40 @@ services:
       CLIENT_BUILD: ${CLIENT_BUILD:-}
       PACKET_LOG: ${PACKET_LOG:-0}   # 1 = packet log (diagnostics, holds chat)
       SOAP_ENABLED: "1"   # for the ForeverCoreClient website; port 7878 is never published
-      PLAYERBOT_CHAT_MODEL: ${PLAYERBOT_CHAT_MODEL:-}   # empty = bots chat without a model
-      PLAYERBOT_CHAT_HOST: ${PLAYERBOT_CHAT_HOST:-host.docker.internal}
-      PLAYERBOT_CHAT_PORT: ${PLAYERBOT_CHAT_PORT:-11434}
+      BOT_BRIDGE: ${BOT_BRIDGE:-1}         # 1 = bots talk and act through the bot-bridge service
+      BOT_SWEARING: ${BOT_SWEARING:-0}     # 1 = bots may swear (rude words only)
     # interactive console: docker compose attach worldserver  (leave with Ctrl+P, Ctrl+Q)
     stdin_open: true
     tty: true
     stop_grace_period: 2m
-    # the chat model default: Ollama on the Docker host
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     ports:
       - "8085:8085"
     volumes:
       - ${DATA_DIR:-./data}:/opt/trinitycore/data:ro
       - ./overrides:/opt/trinitycore/overrides:ro
       - logs:/opt/trinitycore/logs
+      - bridge:/opt/trinitycore/bridge
+
+  # Bot chat: reads worldserver's bridge folder and asks a model on an OpenAI-style service (default: Ollama on the
+  # Docker host, model "forevercore-bots", which the launcher's Bots tab sets up). Without a model, bots use fixed lines.
+  bot-bridge:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: bot-bridge
+    image: forever-bot-bridge:latest
+    networks: [forever]
+    restart: unless-stopped
+    command:
+      - /bridge
+      - --url
+      - ${BOT_BRIDGE_URL:-http://host.docker.internal:11434/v1}
+      - --model
+      - ${BOT_BRIDGE_MODEL:-forevercore-bots}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - bridge:/bridge
 
   bnetserver:
     image: forever-trinitycore:latest
@@ -131,3 +149,4 @@ networks:
 volumes:
   mysql-data:
   logs:
+  bridge:   # the bot bridge's exchange folder, plus each bot's persona and memories (minds/)
