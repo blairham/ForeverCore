@@ -102,7 +102,7 @@ variable "ecr_keep_images" {
 variable "github_repositories" {
   description = "GitHub repositories (owner/name) whose Actions may push to the ECR repositories, from any branch."
   type        = list(string)
-  default     = ["blairham/ForeverCore", "blairham/ForeverCoreClient"]
+  default     = ["blairham/ForeverCore", "blairham/ForeverCoreLauncher"]
 }
 
 variable "create_github_oidc_provider" {
