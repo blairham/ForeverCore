@@ -99,6 +99,15 @@ variable "github_repositories" {
   default     = ["blairham/ForeverCore", "blairham/ForeverCoreLauncher"]
 }
 
+variable "github_oidc_subjects" {
+  description = "Each repository's OIDC subject prefix (its tokens' sub before \":ref:...\"). The repositories use the immutable subject, with owner and repository ids: gh api repos/<repo>/actions/oidc/customization/sub, field sub_claim_prefix."
+  type        = map(string)
+  default = {
+    "blairham/ForeverCore"         = "repo:blairham@5043780/ForeverCore@1493187857"
+    "blairham/ForeverCoreLauncher" = "repo:blairham@5043780/ForeverCoreLauncher@1495311160"
+  }
+}
+
 variable "github_deploy_repository" {
   description = "The repository whose release workflow deploys the game server (its deploy environment assumes the deploy role)."
   type        = string
