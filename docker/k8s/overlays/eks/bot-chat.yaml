@@ -1,10 +1,13 @@
-# bot-chat: the bots' chat model in the cluster. Ollama on CPU (Graviton, no GPU) serving gemma4:12b, on its own node
-# (the EKS node group labeled and tainted forever/workload=ollama, so it never competes with worldserver for memory).
+# bot-chat: the bots' chat model in the cluster. Ollama serving gemma4:12b on the GPU node (the EKS node group labeled
+# forever/workload=gpu and tainted nvidia.com/gpu, an NVIDIA L4), so it never competes with worldserver for memory.
+# On the CPU node it ran at ~5 tokens/s and read a ~600-token prompt at ~19 tokens/s: every reply took 30-60 s and the
+# bot bridge, which waits 20 s, dropped all of them. On the L4 a reply takes a few seconds.
 # The bot-bridge sidecar of worldserver asks it at http://bot-chat:11434/v1 (forever-env); the launcher's Bots tab
 # (Server mode) manages it through the website. Models are kept on the bot-chat-models gp3 volume; the bot-chat-pull
 # Job downloads the model once (about 8 GB).
 #
-# Memory: gemma4:12b loads at about 10 GiB resident (weights repacked for the CPU, KV cache, the draft (MTP) model and
+# Memory (measured on CPU; on the GPU the weights and KV cache live in the L4's 24 GB instead of RAM): gemma4:12b
+# loaded at about 10 GiB resident (weights repacked for the CPU, KV cache, the draft (MTP) model and
 # the vision projector). Two things pushed the pod past its 24Gi limit:
 # - llama-server's prompt cache in RAM (--cache-ram, 8 GiB by default) filled with ~190 MiB per prompt. gemma4 uses
 #   sliding-window attention, so a cached prompt is never reused (the log says "forcing full prompt re-processing"):
@@ -29,9 +32,9 @@ spec:
   template:
     metadata: { labels: { app: bot-chat } }
     spec:
-      nodeSelector: { forever/workload: ollama }
+      nodeSelector: { forever/workload: gpu }
       tolerations:
-        - { key: forever/workload, operator: Equal, value: ollama, effect: NoSchedule }
+        - { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule }
       containers:
         - name: ollama
           image: ollama/ollama:0.40.18
@@ -42,14 +45,15 @@ spec:
             - { name: OLLAMA_KEEP_ALIVE, value: "-1" }
             # one model at a time: Ollama underestimates a CPU model's memory and would load a second one beside it
             - { name: OLLAMA_MAX_LOADED_MODELS, value: "1" }
-            - { name: OLLAMA_NUM_PARALLEL, value: "2" }
+            # the bridge's workers ask at once; the L4 has room for four 4096-token KV caches beside the model
+            - { name: OLLAMA_NUM_PARALLEL, value: "4" }
             - { name: OLLAMA_CONTEXT_LENGTH, value: "4096" }
             # no prompt cache in RAM: useless with gemma4's sliding-window attention, and 8 GiB by default
             - { name: LLAMA_ARG_CACHE_RAM, value: "0" }
           resources:
-            # gemma4:12b is ~10 GiB resident; the limit leaves room for the model files' page cache
-            requests: { cpu: "6", memory: 12Gi }
-            limits: { memory: 24Gi }
+            # the model is in GPU memory; RAM holds the runner and the model files' page cache (g6.xlarge: 16 GiB)
+            requests: { cpu: "2", memory: 4Gi }
+            limits: { memory: 12Gi, nvidia.com/gpu: 1 }
           readinessProbe:
             httpGet: { path: /api/version, port: http }
             periodSeconds: 10

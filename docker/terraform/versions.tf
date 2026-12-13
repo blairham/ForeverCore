@@ -16,8 +16,16 @@ terraform {
     }
   }
 
-  # State is local (terraform.tfstate, git-ignored). It holds no passwords (the game's secrets are created with
-  # kubectl), but keep it safe and backed up; for a shared setup, add an S3 backend here.
+  # State is in S3 (the bucket was made by hand, outside this config, so a destroy never takes the state with it).
+  # It holds the RDS master password, so the bucket stays private and encrypted.
+  backend "s3" {
+    bucket       = "forever-tfstate-784682930591"
+    key          = "forever/eks/terraform.tfstate"
+    region       = "us-east-1"
+    profile      = "Development/AdministratorAccess"
+    encrypt      = true
+    use_lockfile = true
+  }
 }
 
 provider "aws" {
