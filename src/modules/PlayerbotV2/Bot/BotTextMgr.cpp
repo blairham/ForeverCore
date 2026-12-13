@@ -1184,12 +1184,26 @@ bool SuggestSomething(BotSnapshotView const&, Suggestion& out)
     return true;
 }
 
+// Barrens chat: in The Barrens a world bot also has the zone's own lines (Chuck Norris facts, Mankrik's wife), as a live
+// realm's Barrens General did (sql/playerbot_v2/0082_barrens_chat.sql). Elsewhere this kind never fires.
+constexpr uint32 kZoneTheBarrens = 17;
+
+bool SuggestBarrens(BotSnapshotView const& s, Suggestion& out)
+{
+    if (s.zone_id() != kZoneTheBarrens)
+        return false;
+    out.key = "suggest_barrens";
+    return true;
+}
+
 // ike3's per-kind broadcast chances (out of 30000) as relative odds of the kind being picked:
 // instance 5000, quest 10000, grind materials 5000, reputation 5000, sell 300, something 30000.
 struct SuggestKind { bool (*make)(BotSnapshotView const&, Suggestion&); uint32 weight; };
 constexpr SuggestKind kSuggestKinds[] = {
     { &SuggestInstance, 5000 }, { &SuggestQuest, 10000 }, { &SuggestMaterials, 5000 },
     { &SuggestFaction, 5000 },  { &SuggestSell, 300 },    { &SuggestSomething, 30000 },
+    // about four lines in ten of Barrens General (the other kinds weigh 55300 together)
+    { &SuggestBarrens, 40000 },
 };
 
 void Suggest(BotAI& ai, BotSnapshotView const& s, BotIntentEmitter& em, uint32 now_ms)

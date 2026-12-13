@@ -26,6 +26,7 @@ Applied in ascending numeric order; each file records itself in
 - `0042_bot_text_meta_lines.sql` — (shared DB) removes four "not understood" replies that talk about the chat like a program ("getting confused from chat again", "i will attempt to understand that comment", ...)
 - `0060_companion_owner_orders.sql` — `playerbot_v2_character.owner_orders`: a companion's standing "loot all" and "gather on" orders, kept across relog, `.bot call` and restart
 - `0076_bot_won_item.sql` — `playerbot_v2_bot_won_item`: the equipment pieces a companion looted itself, which the live gear re-roll (`.bot regear`) leaves on
+- `0082_barrens_chat.sql` — (shared DB) `suggest_barrens`: Barrens General chatter (Chuck Norris facts, Mankrik's wife) that world bots in The Barrens post alongside ike3's generic lines
 
 ## Discipline
 - Never edit a numbered migration after it ships. Add a new one to amend.
