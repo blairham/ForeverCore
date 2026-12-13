@@ -10,7 +10,10 @@
 ```sh
 git remote add upstream https://github.com/Karrz1/ForeverCore.git
 git remote set-url --push upstream DISABLED
+gh repo set-default blairham/ForeverCore
 ```
+
+Pass `--repo` to every `gh pr`/`gh issue` call anyway. In a fork with no default set, `gh` resolves to the **parent**, so `gh pr view 7` reads Karrz1's #7 and `gh issue list` lists Karrz1's issues.
 
 ## Syncing from upstream: merge, never rebase
 
