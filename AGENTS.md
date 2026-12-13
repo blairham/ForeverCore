@@ -1,6 +1,6 @@
 # AGENTS.md — ForeverCore (fork)
 
-`blairham/ForeverCore` is a long-lived fork of [Karrz1/ForeverCore](https://github.com/Karrz1/ForeverCore). The default branch, `forever`, is **upstream's `forever` with our local fixes on top**. Some of those fixes go back upstream; many never will. This file covers keeping the two in step. Everything else follows the shared working agreements in the parent directory's `AGENTS.md`.
+`blairham/ForeverCore` is a long-lived fork of [Karrz1/ForeverCore](https://github.com/Karrz1/ForeverCore). **Fixes go upstream first.** Each fix is a PR to `Karrz1/ForeverCore` that follows its `CONTRIBUTING.md`, and our `forever` gets it back by syncing. `forever` is upstream's `forever` plus whatever is still waiting for upstream review, or is fork-only (deployment, `docker`/`eks`, things upstream declines). This file covers keeping the two in step. Everything else follows the shared working agreements in the parent directory's `AGENTS.md`.
 
 ## Remotes
 
@@ -29,26 +29,31 @@ git push origin HEAD:forever     # a fast-forward of forever; never --force
   must report `behind=0`.
 - `git log --first-parent forever` shows our history; upstream's releases show up there as merge commits.
 
-## Sending a fix upstream
+## Making a fix: upstream first
 
-Branch from upstream, not from our `forever`, so the PR carries none of our other changes:
+Cut the branch from upstream, not from our `forever`, so the PR carries none of our other changes. Follow upstream's `CONTRIBUTING.md`: Blizzlike only, cite the source, one fix per PR against `forever` (`forever-bots` for bots), and SQL that is safe to run twice with no `REPLACE INTO` and no database names.
 
 ```sh
+git fetch upstream --no-tags
 git worktree add ../ForeverCore-up-<topic> -b up-<topic> upstream/forever
-git cherry-pick <our squashed commit>
-git push origin up-<topic>
+# ...fix, build locally, commit...
+git push -u origin up-<topic>
 gh pr create --repo Karrz1/ForeverCore --base forever --head blairham:up-<topic>
 ```
 
-Once upstream merges it, the next sync brings the change back. Git usually sees that both sides made the same change and merges it cleanly.
+- **Need it live before upstream merges?** Merge the same `up-<topic>` branch into our `forever`. Do not cherry-pick it: a merge keeps the commit identity, so the next sync sees the change as already present.
+- **Once upstream merges it**, the next sync brings it in. If upstream squashed or edited it, git usually sees that both sides made the same change and merges it cleanly.
+- **Fork-only changes** (deployment, things upstream declines) are ordinary PRs to `blairham/ForeverCore`, squash-merged.
 
-## SQL update files: keep our names apart from upstream's
+## SQL update files and hotfix_data Ids
 
-Both sides add updates as `sql/custom/<db>/YYYY_MM_DD_NN_<db>_<name>.sql`, and upstream uses sequence numbers up to the 80s within a single day. Two files with the same name would hide each other in the DB updater. So **our files put `fork` where upstream puts `forever`**:
+Both sides add updates as `sql/custom/<db>/YYYY_MM_DD_NN_<db>_<name>.sql`, and upstream uses sequence numbers up to the 80s within a single day. Two files with the same name would hide each other in the DB updater. So **a fork-only update puts `fork` where upstream puts `forever`**:
 
 ```
 sql/custom/hotfixes/2026_12_14_00_hotfixes_fork_<topic>.sql
 ```
+
+An update going upstream uses upstream's own `forever` naming instead, and picks the next unused `hotfix_data` Id block. Upstream hands these out in order, one block per file (`2124000-2124099`, `2126000-2126099`, …), and records the block in the file's header comment. Check `git grep -E 'block 21[0-9]{5}' upstream/forever -- sql/custom/hotfixes` before choosing one.
 
 Never rename an update that has already been applied anywhere. The updater tracks applied files by name, so a renamed file runs a second time. (`2026_12_13_00_hotfixes_forever_weapon_transmog_search_names.sql` predates this rule and keeps its name.)
 
