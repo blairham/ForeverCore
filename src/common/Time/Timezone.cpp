@@ -76,13 +76,16 @@ std::chrono::time_zone const* GetCurrentZone()
 }
 #endif
 
+#if TRINITY_PLATFORM == TRINITY_PLATFORM_WINDOWS
 // Local time offset from the C runtime, used where the time zone database is not available
+// (Windows only: elsewhere the offset comes from localtime and this is unused, which -Werror refuses)
 Seconds GetCrtZoneOffsetAt(SystemTimePoint date)
 {
     time_t utc = std::chrono::system_clock::to_time_t(date);
     tm local = TimeBreakdown(utc);
     return Seconds(timegm(&local) - utc);
 }
+#endif
 
 std::unordered_map<uint32, Minutes, std::identity> InitTimezoneHashDb()
 {
