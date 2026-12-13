@@ -1,7 +1,8 @@
 ################################################################################
 # GitHub Actions -> ECR with OIDC: no long-lived AWS keys in the repositories. The role can only push to (and read)
 # the three ECR repositories, and only workflows running on a branch of the listed repositories can assume it (not
-# pull_request runs, not other repositories).
+# pull_request runs, not other repositories). The repositories use GitHub's immutable OIDC subject, which names the
+# owner and repository by id as well (github_oidc_subjects): a name-only subject never matches their tokens.
 ################################################################################
 
 locals {
@@ -42,7 +43,7 @@ data "aws_iam_policy_document" "github_assume" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [for r in var.github_repositories : "repo:${r}:ref:refs/heads/*"]
+      values   = [for r in var.github_repositories : "${var.github_oidc_subjects[r]}:ref:refs/heads/*"]
     }
   }
 }
@@ -107,7 +108,7 @@ data "aws_iam_policy_document" "github_deploy_assume" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_deploy_repository}:environment:${var.github_deploy_environment}"]
+      values   = ["${var.github_oidc_subjects[var.github_deploy_repository]}:environment:${var.github_deploy_environment}"]
     }
   }
 }
