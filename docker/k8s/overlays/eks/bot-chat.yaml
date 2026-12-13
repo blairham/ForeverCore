@@ -4,12 +4,14 @@
 # (Server mode) manages it through the website. Models are kept on the bot-chat-models gp3 volume; the bot-chat-pull
 # Job downloads the model once (about 8 GB).
 #
-# Memory: gemma4:12b takes about 18 GiB resident, not its 8 GB on disk. Ollama turns mmap off on CPU, so the weights
-# are read into the process, and it keeps them twice (once as loaded, once repacked for the CPU), plus the KV cache, the
-# draft (MTP) model and the vision projector. `ollama ps` reports far less than that, and its scheduler trusts its own
-# number: with more than one model allowed it loaded a second one next to gemma4 and the pod was OOMKilled. So only
-# one model is ever loaded (a new BOT_BRIDGE_MODEL evicts the old one), and it stays loaded: a reload takes ~20 s on
-# CPU, longer than a bot line waits.
+# Memory: gemma4:12b loads at about 10 GiB resident (weights repacked for the CPU, KV cache, the draft (MTP) model and
+# the vision projector). Two things pushed the pod past its 24Gi limit:
+# - llama-server's prompt cache in RAM (--cache-ram, 8 GiB by default) filled with ~190 MiB per prompt. gemma4 uses
+#   sliding-window attention, so a cached prompt is never reused (the log says "forcing full prompt re-processing"):
+#   the cache was 8 GiB that bought nothing, and LLAMA_ARG_CACHE_RAM=0 turns it off.
+# - `ollama ps` reports a fraction of the real size, and its scheduler trusts that number: with more than one model
+#   allowed it loaded a second one next to gemma4 and the pod was OOMKilled. So only one model is ever loaded (a new
+#   BOT_BRIDGE_MODEL evicts the old one), and it stays loaded: a reload takes ~20 s on CPU, longer than a bot line waits.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: { name: bot-chat-models, namespace: forever }
@@ -42,9 +44,11 @@ spec:
             - { name: OLLAMA_MAX_LOADED_MODELS, value: "1" }
             - { name: OLLAMA_NUM_PARALLEL, value: "2" }
             - { name: OLLAMA_CONTEXT_LENGTH, value: "4096" }
+            # no prompt cache in RAM: useless with gemma4's sliding-window attention, and 8 GiB by default
+            - { name: LLAMA_ARG_CACHE_RAM, value: "0" }
           resources:
-            # requests cover gemma4:12b's ~18 GiB resident; the limit leaves room for the model files' page cache
-            requests: { cpu: "6", memory: 20Gi }
+            # gemma4:12b is ~10 GiB resident; the limit leaves room for the model files' page cache
+            requests: { cpu: "6", memory: 12Gi }
             limits: { memory: 24Gi }
           readinessProbe:
             httpGet: { path: /api/version, port: http }
