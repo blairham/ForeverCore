@@ -75,6 +75,8 @@ module "eks" {
     }
     kube-proxy = {}
     coredns    = {}
+    # kubectl top and the Horizontal Pod Autoscaler's resource metrics
+    metrics-server = {}
     aws-ebs-csi-driver = {
       pod_identity_association = [{
         role_arn        = module.ebs_csi_pod_identity.iam_role_arn
@@ -92,16 +94,63 @@ module "eks" {
       max_size     = var.node_count
       desired_size = var.node_count
 
+      block_device_mappings = local.node_root_volume
+    }
+
+    # The bots' chat model on CPU, alone on its node: Ollama keeps gemma4:12b loaded (~10 GiB resident), which would
+    # starve worldserver if they shared a node. Its Deployment selects and tolerates forever/workload=ollama.
+    ollama = {
+      ami_type       = var.node_ami_type
+      instance_types = [var.ollama_node_instance_type]
+
+      min_size     = 1
+      max_size     = 1
+      desired_size = 1
+
+      labels = { "forever/workload" = "ollama" }
+      taints = {
+        ollama = { key = "forever/workload", value = "ollama", effect = "NO_SCHEDULE" }
+      }
+
+      block_device_mappings = local.node_root_volume
+    }
+
+    # The bots' chat model on a GPU. On CPU a 12B model reads a ~600-token prompt at ~19 tokens/s, so every reply
+    # takes 30-60 s and the bot bridge gives up at 20 s; an L4 answers in a few seconds. x86 with NVIDIA's AL2023 AMI
+    # (driver and container toolkit included); the device plugin in gpu.tf advertises nvidia.com/gpu. The taint keeps
+    # everything but the model off this node. max_size 1 with min 0 lets it be scaled to 0 when the server is idle.
+    gpu = {
+      ami_type       = "AL2023_x86_64_NVIDIA"
+      instance_types = [var.gpu_node_instance_type]
+      capacity_type  = var.gpu_node_capacity_type
+
+      min_size     = 0
+      max_size     = 1
+      desired_size = var.gpu_node_count
+
+      labels = { "forever/workload" = "gpu" }
+      taints = {
+        gpu = { key = "nvidia.com/gpu", value = "true", effect = "NO_SCHEDULE" }
+      }
+
       block_device_mappings = {
-        xvda = {
-          device_name = "/dev/xvda"
-          ebs = {
-            volume_size           = var.node_disk_size_gb
-            volume_type           = "gp3"
-            encrypted             = true
-            delete_on_termination = true
-          }
-        }
+        xvda = merge(local.node_root_volume.xvda, {
+          ebs = merge(local.node_root_volume.xvda.ebs, { volume_size = var.gpu_node_disk_size_gb })
+        })
+      }
+    }
+  }
+}
+
+locals {
+  node_root_volume = {
+    xvda = {
+      device_name = "/dev/xvda"
+      ebs = {
+        volume_size           = var.node_disk_size_gb
+        volume_type           = "gp3"
+        encrypted             = true
+        delete_on_termination = true
       }
     }
   }
