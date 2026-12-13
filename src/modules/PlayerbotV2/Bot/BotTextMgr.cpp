@@ -1202,8 +1202,8 @@ struct SuggestKind { bool (*make)(BotSnapshotView const&, Suggestion&); uint32 w
 constexpr SuggestKind kSuggestKinds[] = {
     { &SuggestInstance, 5000 }, { &SuggestQuest, 10000 }, { &SuggestMaterials, 5000 },
     { &SuggestFaction, 5000 },  { &SuggestSell, 300 },    { &SuggestSomething, 30000 },
-    // about four lines in ten of Barrens General (the other kinds weigh 55300 together)
-    { &SuggestBarrens, 40000 },
+    // about three lines in four of Barrens General (the other kinds weigh 55300 together): Barrens chat is the point of the zone
+    { &SuggestBarrens, 160000 },
 };
 
 void Suggest(BotAI& ai, BotSnapshotView const& s, BotIntentEmitter& em, uint32 now_ms)
@@ -1319,6 +1319,8 @@ void Suggest(BotAI& ai, BotSnapshotView const& s, BotIntentEmitter& em, uint32 n
     // only as an example, so with Playerbot.Bridge.Talk on not one of them ever reached Barrens General (PC 2026-12-13).
     if (std::string_view(sug.key) == "suggest_barrens")
     {
+        // Kept as the bot's post so another bot answers it in the channel (a groan, its own Chuck Norris fact), as Barrens did.
+        BotBridge::NotePosted(s.bot_id(), sug.channel, text, 60, true);
         em.emit(ChatIntent{ ChannelChatIntent{ sug.channel, std::move(text) } });
         return;
     }
