@@ -1,0 +1,38 @@
+name: PR title
+
+# Pull requests into eks are squash-merged, so the title becomes the commit subject release-please reads (release.yml):
+# it must be a Conventional Commit, `feat(bots): …`, `fix(barrens): …`, `ci: …`. Pull requests into forever (upstream
+# syncs, fixes on their way upstream) follow upstream's own style and are not checked.
+on:
+  pull_request:
+    branches: [eks]
+    # `edited` re-runs the check when only the title changes.
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    steps:
+      - name: The title is a Conventional Commit
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          if [ "$AUTHOR" = "dependabot[bot]" ]; then
+            echo "::notice::dependabot pull request; title not checked"
+            exit 0
+          fi
+          re='^(feat|fix|perf|revert|docs|ci|build|refactor|test|chore|style)(\([[:alnum:]_./-]+\))?!?: [^[:space:]]'
+          if ! grep -Eq "$re" <<< "$TITLE"; then
+            echo "::error::the title must be a Conventional Commit: 'feat(bots): …', 'fix(barrens): …', 'ci: …'"
+            exit 1
+          fi

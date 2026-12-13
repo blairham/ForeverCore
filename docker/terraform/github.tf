@@ -81,3 +81,71 @@ resource "aws_iam_role_policy" "github_ecr_push" {
   role   = aws_iam_role.github_ecr_push.id
   policy = data.aws_iam_policy_document.github_ecr_push.json
 }
+
+################################################################################
+# GitHub Actions -> the cluster, for deploys: the release workflow's deploy job (.github/workflows/release.yml) only,
+# because only a job in the deploy environment can assume this role, and that environment needs a reviewer's approval.
+# It reaches only the forever namespace (EKS access entry, AmazonEKSEditPolicy scoped to it): it can change the game's
+# Deployments and ConfigMaps, nothing else in the cluster, and nothing in AWS but describing the cluster.
+################################################################################
+
+data "aws_iam_policy_document" "github_deploy_assume" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [local.github_oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${var.github_deploy_repository}:environment:${var.github_deploy_environment}"]
+    }
+  }
+}
+
+resource "aws_iam_role" "github_deploy" {
+  name               = "${local.name}-github-deploy"
+  description        = "GitHub Actions (${var.github_deploy_repository}, environment ${var.github_deploy_environment}) deploying to the ${var.cluster_name} namespace"
+  assume_role_policy = data.aws_iam_policy_document.github_deploy_assume.json
+}
+
+data "aws_iam_policy_document" "github_deploy" {
+  statement {
+    sid       = "Kubeconfig"
+    actions   = ["eks:DescribeCluster"]
+    resources = [module.eks.cluster_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "github_deploy" {
+  name   = "eks-describe"
+  role   = aws_iam_role.github_deploy.id
+  policy = data.aws_iam_policy_document.github_deploy.json
+}
+
+resource "aws_eks_access_entry" "github_deploy" {
+  cluster_name  = module.eks.cluster_name
+  principal_arn = aws_iam_role.github_deploy.arn
+}
+
+resource "aws_eks_access_policy_association" "github_deploy" {
+  cluster_name  = module.eks.cluster_name
+  principal_arn = aws_iam_role.github_deploy.arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+
+  access_scope {
+    type       = "namespace"
+    namespaces = ["forever"]
+  }
+
+  depends_on = [aws_eks_access_entry.github_deploy]
+}

@@ -1,76 +1,35 @@
 # Server and bot-bridge images for the AWS EKS deployment (docker/terraform, docker/k8s/overlays/eks), pushed to ECR.
 #
-# Every image builds from docker/Dockerfile with plain `docker build` (no extra build contexts, no buildx features),
-# exactly as on a laptop. Tags: the commit SHA (arm64, what the t4g nodes run); a manual run with amd64 = true also
-# pushes <sha>-amd64 for x86 hosts. Each architecture builds natively on its own runner (GitHub's arm64 runners are
-# free for public repositories): emulating the ~15 min compile under QEMU would take hours.
+# Called by release.yml when a release is cut, with its tag (vX.Y.Z): every image a deploy can run is a release, so the
+# tag in the cluster names the commit and the CHANGELOG.md section it came from. Both images build from docker/Dockerfile
+# with plain `docker build`, exactly as on a laptop, natively on GitHub's arm64 runner (free for public repositories;
+# the EKS nodes are Graviton): emulating the compile under QEMU would take hours.
 #
 # Repository variables (Settings > Secrets and variables > Actions > Variables), from `terraform output`:
 #   AWS_ECR_PUSH_ROLE_ARN   github_actions_role_arn
 #   AWS_ACCOUNT_ID          aws_account_id
 #   AWS_REGION              optional, default us-east-1
-# Without AWS_ECR_PUSH_ROLE_ARN the job is skipped (nothing to push to yet).
 name: Images
 
 on:
-  push:
-    branches: [docker]
-    paths:
-      - "docker/Dockerfile"
-      - "docker/Dockerfile.dockerignore"
-      - "docker/entrypoint.sh"
-      - "docker/extract.sh"
-      - "src/**"
-      - "sql/**"
-      - "dep/**"
-      - "cmake/**"
-      - "tests/**"
-      - "CMakeLists.txt"
-      - "PreLoad.cmake"
-      - "revision_data.h.in.cmake"
-      - ".github/workflows/images.yml"
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      amd64:
-        description: "Also build and push <sha>-amd64 images"
-        type: boolean
-        default: false
+      tag:
+        description: "Image tag: the release tag, vX.Y.Z"
+        type: string
+        required: true
 
 permissions:
   contents: read
   id-token: write # OIDC token for the AWS role
 
-concurrency:
-  group: images-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 jobs:
-  # arm64 always; amd64 only when a manual run asks for it
-  plan:
-    if: vars.AWS_ECR_PUSH_ROLE_ARN != ''
-    runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
-    steps:
-      - id: matrix
-        env:
-          AMD64: ${{ github.event_name == 'workflow_dispatch' && inputs.amd64 }}
-        run: |
-          arm='{"arch":"arm64","runner":"ubuntu-24.04-arm","suffix":""}'
-          amd='{"arch":"amd64","runner":"ubuntu-24.04","suffix":"-amd64"}'
-          if [ "$AMD64" = true ]; then list="[$arm,$amd]"; else list="[$arm]"; fi
-          echo "matrix={\"include\":$list}" >> "$GITHUB_OUTPUT"
-
   images:
-    needs: plan
-    name: ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    name: arm64
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
       # The compile needs ~12 GB (sources, objects, Boost, the image layers); the standard runner image ships SDKs this
@@ -84,6 +43,8 @@ jobs:
           df -h /
 
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -95,14 +56,14 @@ jobs:
 
       - name: Build server image
         env:
-          IMAGE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/forever-trinitycore:${{ github.sha }}${{ matrix.suffix }}
+          IMAGE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/forever-trinitycore:${{ inputs.tag }}
         run: |
           docker build -f docker/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
 
       - name: Build bot-bridge image
         env:
-          IMAGE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/forever-bot-bridge:${{ github.sha }}${{ matrix.suffix }}
+          IMAGE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/forever-bot-bridge:${{ inputs.tag }}
         run: |
           docker build --target bot-bridge -f docker/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
@@ -110,9 +71,7 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "### ${{ matrix.arch }}"
-            echo "- forever-trinitycore:${{ github.sha }}${{ matrix.suffix }}"
-            echo "- forever-bot-bridge:${{ github.sha }}${{ matrix.suffix }}"
-            echo
-            echo "Deploy: newTag ${{ github.sha }} in docker/k8s/overlays/eks/kustomization.yaml, then kubectl apply -k."
+            echo "### Images ${{ inputs.tag }}"
+            echo "- forever-trinitycore:${{ inputs.tag }}"
+            echo "- forever-bot-bridge:${{ inputs.tag }}"
           } >> "$GITHUB_STEP_SUMMARY"

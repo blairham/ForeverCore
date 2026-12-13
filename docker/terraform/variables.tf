@@ -99,6 +99,18 @@ variable "github_repositories" {
   default     = ["blairham/ForeverCore", "blairham/ForeverCoreLauncher"]
 }
 
+variable "github_deploy_repository" {
+  description = "The repository whose release workflow deploys the game server (its deploy environment assumes the deploy role)."
+  type        = string
+  default     = "blairham/ForeverCore"
+}
+
+variable "github_deploy_environment" {
+  description = "The GitHub environment the deploy job runs in. Give it a required reviewer: that approval is what lets a release reach the cluster."
+  type        = string
+  default     = "production"
+}
+
 variable "create_github_oidc_provider" {
   description = "Create the account's GitHub Actions OIDC provider (token.actions.githubusercontent.com). False (default) looks up the existing one: accounts that already use GitHub Actions usually have it, and an account holds only one per URL. True only for an account without one."
   type        = bool
