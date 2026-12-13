@@ -1,6 +1,6 @@
 # AWS EKS (docker/terraform): images from ECR, MySQL and the game data on gp3 EBS volumes, the game data synced from the
 # private S3 bucket by the game-data-sync Job, certificates from the forever-certs Secret, the game ports on one
-# internet-facing NLB with the two Elastic IPs, bot chat through the bot-bridge sidecar and an in-cluster Ollama.
+# internet-facing NLB with the two Elastic IPs, bot chat through the bot-bridge sidecar and an in-cluster Ollama (bot-chat).
 #
 # Before the first apply (k8s/README.md, "AWS EKS"):
 #   terraform -chdir=../../../terraform output -raw eks_params_env > params.env   # git-ignored
@@ -14,7 +14,7 @@ resources:
   - game-data.yaml
   - game-lb.yaml
   - bot-bridge-pvc.yaml
-  - ollama.yaml
+  - bot-chat.yaml
 images:
   - name: forever-trinitycore
     newName: ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/forever-trinitycore
