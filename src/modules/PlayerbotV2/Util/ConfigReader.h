@@ -441,6 +441,7 @@ public:
         bool        swearing           = false;  // chat_in says the program may use everyday bad language (never slurs)
         bool        moments            = true;   // the bots' own party lines (loot, level-up, wipe...) come from the program
         uint32      moments_per_minute = 6;      // at most this many moment events a minute for the whole server
+        uint32      answers_per_minute = 2;      // at most this many bot answers to channel posts a minute, realm-wide
         bool        talk               = true;   // world bots' gathering talk (bot to bot) comes from the program too
         // Playerbot.Bridge.Actions.*: a reply may also carry one action from a fixed list ("do"). Off by default.
         bool        actions                = false;

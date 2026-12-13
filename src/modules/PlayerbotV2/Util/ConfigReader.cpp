@@ -305,6 +305,7 @@ void ConfigReader::apply_from_loaded_config()
         b.swearing           = c.GetBoolDefault("Playerbot.Bridge.Swearing", false, true);
         b.moments            = c.GetBoolDefault("Playerbot.Bridge.Moments", true, true);
         b.moments_per_minute = num("Playerbot.Bridge.MomentsPerMinute", 6, 0, 120);
+        b.answers_per_minute = num("Playerbot.Bridge.AnswersPerMinute", 2, 0, 60);
         b.talk               = c.GetBoolDefault("Playerbot.Bridge.Talk", true, true);
         b.actions                = c.GetBoolDefault("Playerbot.Bridge.Actions.Enable", false, true);
         b.actions_owned_bots     = c.GetBoolDefault("Playerbot.Bridge.Actions.OwnedBots", false, true);
