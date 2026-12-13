@@ -1,0 +1,110 @@
+name: Release
+
+# The game server's releases and deploys, on the eks branch (the deployment branch; forever follows upstream).
+#
+# 1. Every push to eks updates one standing release pull request, "chore(eks): release X.Y.Z": release-please reads the
+#    Conventional Commit subjects since the last release (each a squash-merged PR title, checked by pr-title.yml),
+#    works out the bump and writes the version's CHANGELOG.md section.
+# 2. Merging that pull request is the release: release-please tags vX.Y.Z and creates the GitHub release, then the
+#    images job builds forever-trinitycore:vX.Y.Z and forever-bot-bridge:vX.Y.Z (images.yml).
+# 3. The deploy job waits in the production environment until its required reviewer approves, then puts that version
+#    on every server container, with the realm's committed server settings (docker/profiles/eks.conf, SERVER_PROFILE). A
+#    release that is never approved is built but not deployed; to go back, approve an older run's deploy again.
+#
+# GITHUB_TOKEN is enough here: eks has no required checks, so the release pull request needs no other workflow to
+# report on it (the launcher repo uses an App token for that reason). It needs "Allow GitHub Actions to create and
+# approve pull requests" on (Settings > Actions > General).
+#
+# Repository variables: AWS_ECR_PUSH_ROLE_ARN, AWS_ACCOUNT_ID (images.yml), AWS_DEPLOY_ROLE_ARN (terraform output
+# github_deploy_role_arn), AWS_REGION (optional).
+on:
+  push:
+    branches: [eks]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-eks
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  release-please:
+    name: Release PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          target-branch: eks
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  images:
+    name: Images
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/images.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+
+  deploy:
+    name: Deploy
+    needs: [release-please, images]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+      REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION || 'us-east-1' }}.amazonaws.com
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: forever-deploy-${{ github.run_id }}
+
+      - name: Kubeconfig
+        run: aws eks update-kubeconfig --name forever --region "$AWS_REGION"
+
+      # The committed server settings are docker/profiles/eks.conf, in the image; this is the switch that applies them.
+      # The overrides ConfigMap is not touched: the website's admin API owns it, and its lines still win.
+      - name: Server profile
+        run: kubectl -n forever patch configmap forever-env --type merge -p '{"data":{"SERVER_PROFILE":"eks"}}'
+
+      - name: Images
+        run: |
+          kubectl -n forever set image deploy/worldserver \
+            wait-for-data="$REGISTRY/forever-trinitycore:$TAG" \
+            worldserver="$REGISTRY/forever-trinitycore:$TAG" \
+            bot-bridge="$REGISTRY/forever-bot-bridge:$TAG"
+          kubectl -n forever set image deploy/bnetserver bnetserver="$REGISTRY/forever-trinitycore:$TAG"
+
+      - name: Rollout
+        run: |
+          kubectl -n forever rollout status deploy/bnetserver --timeout=10m
+          kubectl -n forever rollout status deploy/worldserver --timeout=15m
+          {
+            echo "### Deployed $TAG"
+            kubectl -n forever get deploy worldserver bnetserver \
+              -o jsonpath='{range .items[*]}{.metadata.name}:{range .spec.template.spec.containers[*]} {.image}{end}{"\n"}{end}'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -82,3 +82,8 @@ output "db_endpoint" {
   description = "RDS MySQL host name (DB_HOST in forever-env); empty unless enable_rds."
   value       = var.enable_rds ? aws_db_instance.mysql[0].address : ""
 }
+
+output "github_deploy_role_arn" {
+  description = "AWS_DEPLOY_ROLE_ARN for the ForeverCore repository's Actions variables (release.yml's deploy job)."
+  value       = aws_iam_role.github_deploy.arn
+}
