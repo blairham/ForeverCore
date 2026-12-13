@@ -69,10 +69,10 @@ variable "ollama_node_instance_type" {
   default     = "m7g.2xlarge"
 }
 
-variable "gpu_node_instance_type" {
-  description = "The GPU node for the bots' chat model. g6.xlarge: one NVIDIA L4 (24 GB), 4 vCPU, 16 GiB, ~$0.80/hour on demand. g5.xlarge (A10G, 24 GB) also fits a 12B model. Must be x86 (the NVIDIA AMI is AL2023_x86_64_NVIDIA)."
-  type        = string
-  default     = "g6.xlarge"
+variable "gpu_node_instance_types" {
+  description = "GPU node types in priority order: the node group launches the first one AWS has capacity for. g6.xlarge (one NVIDIA L4, 24 GB, 4 vCPU / 16 GiB, ~$0.80/hour) first; on 2026-12-13 us-east-1a/b had none, so g6.2xlarge (L4, 8 vCPU / 32 GiB, ~$0.98/hour) and g5.2xlarge (A10G 24 GB, ~$1.21/hour) follow. Each must be x86 (AL2023_x86_64_NVIDIA) and in the NonProduction OU's DenyLargeInstances allowlist (pinpredict/platform-infrastructure)."
+  type        = list(string)
+  default     = ["g6.xlarge", "g6.2xlarge", "g5.2xlarge"]
 }
 
 variable "gpu_node_capacity_type" {

@@ -119,9 +119,10 @@ module "eks" {
     # takes 30-60 s and the bot bridge gives up at 20 s; an L4 answers in a few seconds. x86 with NVIDIA's AL2023 AMI
     # (driver and container toolkit included); the device plugin in gpu.tf advertises nvidia.com/gpu. The taint keeps
     # everything but the model off this node. max_size 1 with min 0 lets it be scaled to 0 when the server is idle.
+    # On-demand node groups launch the first type with capacity, in list order (EKS's "prioritized" strategy).
     gpu = {
       ami_type       = "AL2023_x86_64_NVIDIA"
-      instance_types = [var.gpu_node_instance_type]
+      instance_types = var.gpu_node_instance_types
       capacity_type  = var.gpu_node_capacity_type
 
       min_size     = 0
