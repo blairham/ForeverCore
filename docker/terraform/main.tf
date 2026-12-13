@@ -97,24 +97,6 @@ module "eks" {
       block_device_mappings = local.node_root_volume
     }
 
-    # The bots' chat model on CPU, alone on its node: Ollama keeps gemma4:12b loaded (~10 GiB resident), which would
-    # starve worldserver if they shared a node. Its Deployment selects and tolerates forever/workload=ollama.
-    ollama = {
-      ami_type       = var.node_ami_type
-      instance_types = [var.ollama_node_instance_type]
-
-      min_size     = 1
-      max_size     = 1
-      desired_size = 1
-
-      labels = { "forever/workload" = "ollama" }
-      taints = {
-        ollama = { key = "forever/workload", value = "ollama", effect = "NO_SCHEDULE" }
-      }
-
-      block_device_mappings = local.node_root_volume
-    }
-
     # The bots' chat model on a GPU. On CPU a 12B model reads a ~600-token prompt at ~19 tokens/s, so every reply
     # takes 30-60 s and the bot bridge gives up at 20 s; an L4 answers in a few seconds. x86 with NVIDIA's AL2023 AMI
     # (driver and container toolkit included); the device plugin in gpu.tf advertises nvidia.com/gpu. The taint keeps

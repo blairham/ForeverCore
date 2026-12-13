@@ -63,12 +63,6 @@ variable "node_disk_size_gb" {
   default     = 40
 }
 
-variable "ollama_node_instance_type" {
-  description = "The CPU node the bots' chat model (Ollama) has to itself. m7g.2xlarge (8 vCPU, 32 GiB, arm64): gemma4:12b is ~10 GiB resident."
-  type        = string
-  default     = "m7g.2xlarge"
-}
-
 variable "gpu_node_instance_types" {
   description = "GPU node types in priority order: the node group launches the first one AWS has capacity for. g6.xlarge (one NVIDIA L4, 24 GB, 4 vCPU / 16 GiB, ~$0.80/hour) first; on 2026-12-13 us-east-1a/b had none, so g6.2xlarge (L4, 8 vCPU / 32 GiB, ~$0.98/hour) and g5.2xlarge (A10G 24 GB, ~$1.21/hour) follow. Each must be x86 (AL2023_x86_64_NVIDIA) and in the NonProduction OU's DenyLargeInstances allowlist (pinpredict/platform-infrastructure)."
   type        = list(string)
