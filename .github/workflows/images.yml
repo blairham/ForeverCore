@@ -47,6 +47,13 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
+      # The Dockerfile leaves .git out of the build context; hand it the commit so the server's version line names it.
+      - name: Revision
+        id: rev
+        run: |
+          echo "hash=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(git show -s --format=%ci HEAD)" >> "$GITHUB_OUTPUT"
+
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
@@ -59,14 +66,20 @@ jobs:
         env:
           IMAGE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/forever-trinitycore:${{ inputs.tag }}
         run: |
-          docker build -f docker/Dockerfile -t "$IMAGE" .
+          docker build \
+            --build-arg REV_HASH="${{ steps.rev.outputs.hash }}" --build-arg REV_DATE="${{ steps.rev.outputs.date }}" \
+            --build-arg REV_BRANCH="${{ inputs.tag }}" \
+            -f docker/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
 
       - name: Build bot-bridge image
         env:
           IMAGE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/forever-bot-bridge:${{ inputs.tag }}
         run: |
-          docker build --target bot-bridge -f docker/Dockerfile -t "$IMAGE" .
+          docker build \
+            --build-arg REV_HASH="${{ steps.rev.outputs.hash }}" --build-arg REV_DATE="${{ steps.rev.outputs.date }}" \
+            --build-arg REV_BRANCH="${{ inputs.tag }}" \
+            --target bot-bridge -f docker/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
 
       - name: Summary
