@@ -80,10 +80,10 @@ jobs:
         ccache -s
         ccache --evict-older-than $(($EPOCHSECONDS - ${{ steps.strings.outputs.build-start }}))s
       
+    # ctest starts the tests binary once per test case (~3 s each, 1000+ cases): run them in parallel
     - name: Unit tests
       run: |
-        cd ${{ steps.strings.outputs.build-output-dir }}
-        ninja test
+        ctest --test-dir ${{ steps.strings.outputs.build-output-dir }} --output-on-failure -j $(sysctl -n hw.ncpu)
       
     - name: Check binaries
       run: |
