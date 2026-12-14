@@ -3,7 +3,7 @@ name: macOS arm64
 on:
   # PRs build once (pull_request); pushes only on the long-lived branches, not on every PR branch too
   push:
-    branches: [forever, eks]
+    branches: [forever, release]
   pull_request:
 
 # A newer push or PR update cancels the run it supersedes
