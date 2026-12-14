@@ -6,6 +6,10 @@ name: Release
 # 1. Every push to eks updates one standing release pull request, "chore(eks): release X.Y.Z": release-please reads the
 #    Conventional Commit subjects since the last release (each a squash-merged PR title, checked by pr-title.yml),
 #    works out the bump and writes the version's CHANGELOG.md section.
+#    Versions are semver release candidates of the next upstream version: upstream (Karrz1/ForeverCore) is at 0.1.42.1,
+#    so ours are 0.1.43-rc.1, 0.1.43-rc.2, ... ("versioning": "prerelease"), published as GitHub prereleases named
+#    "Forever 0.1.43-rc.N". After merging an upstream release at or past that version, start the next line with a
+#    "Release-As: 0.1.44-rc.1" footer in a commit on eks.
 # 2. Merging that pull request is the release: release-please tags vX.Y.Z and creates the GitHub release, then the
 #    images job builds and pushes forever-trinitycore:vX.Y.Z and forever-bot-bridge:vX.Y.Z to ECR (images.yml).
 #
@@ -44,6 +48,14 @@ jobs:
           target-branch: eks
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      # The launcher's Patch Notes show a release's name; upstream's releases read "Forever 0.1.42.1", so ours do too.
+      - name: Name the release
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Forever ${TAG#v}"
 
   images:
     name: Images
