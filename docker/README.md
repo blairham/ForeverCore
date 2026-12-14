@@ -104,7 +104,6 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
 | `mysql-init/` | Creates the four databases and the TrinityCore user on the first MySQL start. |
 | `overrides/` | Your config overrides (`*.example` to start from). |
 | `scripts/` | `gen-certs.sh`, `upload-dokploy.sh`, `pkt-dump.py`. |
-| `k8s/` | kind cluster and manifests. |
 
 Never commit `certs/`, `.env` or passwords; `certs/ca/forever_root_ca.crt` is the only public part (the launcher
 needs it).

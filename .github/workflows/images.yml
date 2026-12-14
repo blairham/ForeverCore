@@ -1,11 +1,12 @@
-# Server and bot-bridge images for the AWS EKS deployment (docker/terraform, docker/k8s/overlays/eks), pushed to ECR.
+# Server and bot-bridge images, pushed to ECR. The deployment that runs them (infrastructure, manifests, which tag each
+# realm runs) lives in a separate deployment repository, not here.
 #
 # Called by release.yml when a release is cut, with its tag (vX.Y.Z): every image a deploy can run is a release, so the
 # tag in the cluster names the commit and the CHANGELOG.md section it came from. Both images build from docker/Dockerfile
 # with plain `docker build`, exactly as on a laptop, natively on GitHub's arm64 runner (free for public repositories;
 # the EKS nodes are Graviton): emulating the compile under QEMU would take hours.
 #
-# Repository variables (Settings > Secrets and variables > Actions > Variables), from `terraform output`:
+# Repository variables (Settings > Secrets and variables > Actions > Variables), from that deployment's `terraform output`:
 #   AWS_ECR_PUSH_ROLE_ARN   github_actions_role_arn
 #   AWS_ACCOUNT_ID          aws_account_id
 #   AWS_REGION              optional, default us-east-1
