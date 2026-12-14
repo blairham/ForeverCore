@@ -49,7 +49,6 @@ if(WITH_WARNINGS)
       -Wextra
       -Wimplicit-fallthrough
       -Winit-self
-      -Wfatal-errors
       -Wno-mismatched-tags
       -Woverloaded-virtual
       -Wno-missing-field-initializers) # this warning is useless when combined with structure members that have default initializers
