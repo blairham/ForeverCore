@@ -3,7 +3,9 @@
   "release-type": "simple",
   "include-component-in-tag": false,
   "include-v-in-tag": true,
-  "initial-version": "0.0.0",
+  "versioning": "prerelease",
+  "prerelease": true,
+  "prerelease-type": "rc",
   "bootstrap-sha": "3a8a8b8dd4c7a4f2b3f2ceb9c428096846556259",
   "changelog-sections": [
     { "type": "feat", "section": "Added" },
