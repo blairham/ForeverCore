@@ -6,6 +6,7 @@
   "versioning": "prerelease",
   "prerelease": true,
   "prerelease-type": "rc",
+  "bump-patch-for-minor-pre-major": true,
   "bootstrap-sha": "c7786ddbecab7be45f74b58a2bc61d429eb9ba19",
   "changelog-sections": [
     { "type": "feat", "section": "Added" },
