@@ -1,8 +1,15 @@
 name: Ubuntu x64
 
 on:
+  # PRs build once (pull_request); pushes only on the long-lived branches, not on every PR branch too
   push:
+    branches: [forever, release]
   pull_request:
+
+# A newer push or PR update cancels the run it supersedes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -10,15 +17,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Both compilers without PCH and through ccache: they cache well (a PR restores its base branch's objects)
+        # and a missing #include still fails the build. The old PCH jobs had no cache and rebuilt everything.
         include:
           - cc: gcc-13
             cxx: g++-13
-            pch: 1
-            launcher: 
-          - cc: clang-17
-            cxx: clang++-17
-            pch: 1
-            launcher: 
+            pch: 0
+            launcher: ccache
           - cc: clang-17
             cxx: clang++-17
             pch: 0
@@ -35,9 +40,8 @@ jobs:
     - name: Dependencies
       run: |
         sudo apt-get update && sudo apt-get install -yq ccache libboost-dev libboost-filesystem-dev libboost-locale-dev libboost-program-options-dev libboost-regex-dev libboost-thread-dev libssl-dev libreadline-dev zlib1g-dev libbz2-dev
-    - name: Restore nopch cache
+    - name: Restore ccache
       id: ccache-restore
-      if: ${{ matrix.pch == '0' }}
       uses: actions/cache@v6
       with:
         path: ${{ github.workspace }}/.ccache
@@ -67,9 +71,10 @@ jobs:
         cmake --build ${{ steps.strings.outputs.build-output-dir }}
         ccache -s
         ccache --evict-older-than $(($EPOCHSECONDS - ${{ steps.strings.outputs.build-start }}))s
+    # ctest starts the tests binary once per test case (~3 s each, 1000+ cases): serially that was ~46 min
     - name: Unit tests
       run: |
-        cmake --build ${{ steps.strings.outputs.build-output-dir }} --target test
+        ctest --test-dir ${{ steps.strings.outputs.build-output-dir }} --output-on-failure -j $(nproc)
     - name: Check executables
       run: |
         cmake --install ${{ steps.strings.outputs.build-output-dir }}
