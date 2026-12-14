@@ -3523,7 +3523,7 @@ bool Player::AddSpell(uint32 spellId, bool active, bool learning, bool dependent
             if ((_spell_idx->second->GetAcquireMethod() == SkillLineAbilityAcquireMethod::AutomaticCharLevel && !sharedBySkillLines && !HasSkill(_spell_idx->second->SkillLine))
                 || ((_spell_idx->second->SkillLine == SKILL_RUNEFORGING) && _spell_idx->second->TrivialSkillLineRankHigh == 0))
             {
-                if (SkillRaceClassInfoEntry const* rcInfo = sDB2Manager.GetSkillRaceClassInfo(_spell_idx->second->SkillLine, GetRace(), GetClass()))
+                if (SkillRaceClassInfoEntry const* rcInfo = sDB2Manager.GetAvailableSkillRaceClassInfo(_spell_idx->second->SkillLine, GetRace(), GetClass()))
                 {
                     // Availability 0 language rows are fake lines, not languages the character speaks. Learning an
                     // obsolete Common alias (813..817) or an opposing faction language spell would otherwise open
@@ -29734,7 +29734,7 @@ void Player::_LoadSkills(PreparedQueryResult result)
             uint16 max          = fields["max"].GetUInt16();
             int8 professionSlot = fields["professionSlot"].GetInt8();
 
-            SkillRaceClassInfoEntry const* rcEntry = sDB2Manager.GetSkillRaceClassInfo(skill, race, GetClass());
+            SkillRaceClassInfoEntry const* rcEntry = sDB2Manager.GetAvailableSkillRaceClassInfo(skill, race, GetClass());
             if (!rcEntry)
             {
                 TC_LOG_ERROR("entities.player", "Player::_LoadSkills: Player '{}' ({}, Race: {}, Class: {}) has forbidden skill {} for his race/class combination",
