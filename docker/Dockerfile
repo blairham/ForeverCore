@@ -94,7 +94,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /opt/trinitycore /opt/trinitycore
 # The updater looks for sql/ under the source directory baked in at build time
 COPY --from=build /src/TrinityCore/sql /src/TrinityCore/sql
-# The bots' in-game add-ons, matching this server's bot code (served to players by the ForeverCoreClient website)
+# The bots' in-game add-ons, matching this server's bot code (served to players by the ForeverCoreLauncher website)
 COPY --from=build /src/TrinityCore/src/modules/PlayerbotV2/Addon /opt/trinitycore/addons
 # worldserver's auto-setup imports TDB_full_*.sql from its working directory
 COPY --from=tdb /tdb/ /opt/trinitycore/bin/

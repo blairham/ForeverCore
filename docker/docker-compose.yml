@@ -1,6 +1,6 @@
 # ForeverCore server: MySQL, worldserver, bnetserver, and the game data extractor (profile "tools").
 # Run from this folder: cp .env.example .env, ./scripts/gen-certs.sh, docker compose build, ... (README.md).
-# The account sign-up website and the launcher live in blairham/ForeverCoreClient; its compose file joins the
+# The account sign-up website and the launcher live in blairham/ForeverCoreLauncher; its compose file joins the
 # "forever" network below.
 name: forever
 
@@ -59,7 +59,7 @@ services:
       MMAP_PATHFINDING: ${MMAP_PATHFINDING:-1}
       CLIENT_BUILD: ${CLIENT_BUILD:-}
       PACKET_LOG: ${PACKET_LOG:-0}   # 1 = packet log (diagnostics, holds chat)
-      SOAP_ENABLED: "1"   # for the ForeverCoreClient website; port 7878 is never published
+      SOAP_ENABLED: "1"   # for the ForeverCoreLauncher website; port 7878 is never published
       BOT_BRIDGE: ${BOT_BRIDGE:-1}         # 1 = bots talk and act through the bot-bridge service
       BOT_SWEARING: ${BOT_SWEARING:-0}     # 1 = bots may swear (rude words only)
     # interactive console: docker compose attach worldserver  (leave with Ctrl+P, Ctrl+Q)
@@ -139,7 +139,7 @@ services:
       - "${WOW_DIR:-/path/to/World of Warcraft}:/wow:ro"
       - ${DATA_DIR:-./data}:/opt/trinitycore/data
 
-# Fixed name (not "<project>_forever") so the ForeverCoreClient website can join it as an external network and
+# Fixed name (not "<project>_forever") so the ForeverCoreLauncher website can join it as an external network and
 # reach mysql and worldserver. Nothing on it is published except the ports listed above.
 networks:
   forever:

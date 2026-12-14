@@ -9,7 +9,7 @@ This is the `docker` branch of [blairham/ForeverCore](https://github.com/blairha
 lives in `docker/`, so merging `forever-bots` back in never conflicts with it.
 
 The players' side (the launcher, and the account sign-up website that runs next to this server) is in
-[blairham/ForeverCoreClient](https://github.com/blairham/ForeverCoreClient).
+[blairham/ForeverCoreLauncher](https://github.com/blairham/ForeverCoreLauncher).
 
 ## Run the server
 
@@ -40,7 +40,7 @@ Forward these ports to the server on your router / firewall (**TCP only**, no UD
 | 8085 | worldserver | the game itself, once in the realm |
 
 Never expose MySQL (3306) or SOAP (7878): they stay on the internal `forever` Docker network, which the
-ForeverCoreClient website joins.
+ForeverCoreLauncher website joins.
 
 ### Accounts from the console
 
@@ -49,12 +49,12 @@ docker compose attach worldserver   # leave with Ctrl+P, Ctrl+Q
 bnetaccount create mail@example.com Password
 ```
 
-Or run the ForeverCoreClient website for open sign-up.
+Or run the [ForeverCoreLauncher](https://github.com/blairham/ForeverCoreLauncher) website for open sign-up.
 
 ### Other ways to host it
 
-- **Dokploy**: [DOKPLOY.md](DOKPLOY.md).
-- **Local Kubernetes (kind)**: [k8s/README.md](k8s/README.md).
+- **Kubernetes (AWS EKS, or kind locally)**: [blairham/ForeverDeploy](https://github.com/blairham/ForeverDeploy) runs
+  these images with Terraform and kustomize, and keeps every version and realm setting in one place.
 
 ## Bots
 
@@ -74,7 +74,7 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
 - **Bot chat** (`BOT_BRIDGE=1`, the default): the `bot-bridge` service runs Karrz1's bot bridge
   (`src/modules/PlayerbotV2/BOT_BRIDGE.md`): players talk to bots and bots answer and act through a language model on an
   OpenAI-style service, `BOT_BRIDGE_URL` with model `BOT_BRIDGE_MODEL` (default: Ollama on the Docker host, model
-  `forevercore-bots`, which the ForeverCoreClient launcher's Bots tab sets up). Without a reachable model the bots
+  `forevercore-bots`, which the ForeverCoreLauncher launcher's Bots tab sets up). Without a reachable model the bots
   answer with fixed lines. `BOT_SWEARING=1` lets them swear (rude words only).
 
 - **Navigation mesh**: world bots are only placed where `data/mmaps` exists, and pathfinding (`MMAP_PATHFINDING=1`)
@@ -103,7 +103,7 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
 | `extract.sh` | Game data extraction (maps, vmaps, and the mmaps navigation mesh; `MMAPS_ONLY=1` for the mesh alone). |
 | `mysql-init/` | Creates the four databases and the TrinityCore user on the first MySQL start. |
 | `overrides/` | Your config overrides (`*.example` to start from). |
-| `scripts/` | `gen-certs.sh`, `upload-dokploy.sh`, `pkt-dump.py`. |
+| `scripts/` | `gen-certs.sh`, `pkt-dump.py`. |
 
 Never commit `certs/`, `.env` or passwords; `certs/ca/forever_root_ca.crt` is the only public part (the launcher
 needs it).
