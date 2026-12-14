@@ -22,7 +22,7 @@ jobs:
       id: strings
       shell: bash
       run: |
-        echo "build-start=$EPOCHSECONDS" >> "$GITHUB_OUTPUT"
+        echo "build-start=$(date +%s)" >> "$GITHUB_OUTPUT"
         echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
         echo "ccache-key-prefix=macos-${{ github.base_ref || github.ref_name }}" >> "$GITHUB_OUTPUT"
 
@@ -78,7 +78,7 @@ jobs:
         ninja
         ninja install
         ccache -s
-        ccache --evict-older-than $(($EPOCHSECONDS - ${{ steps.strings.outputs.build-start }}))s
+        ccache --evict-older-than $(($(date +%s) - ${{ steps.strings.outputs.build-start }}))s
       
     # ctest starts the tests binary once per test case (~3 s each, 1000+ cases): run them in parallel
     - name: Unit tests
