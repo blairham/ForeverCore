@@ -126,9 +126,8 @@ configure_worldserver() {
 }
 
 # worldserver.conf.d/*.conf is read after worldserver.conf, in name order, so the bots' zz-forever-bots.conf would win
-# over worldserver.conf. Three files sort after it: zzz-docker.conf (the bot bridge, from the environment),
-# zzz-profile.conf (the deployment's committed profile, SERVER_PROFILE) and zzzz-overrides.conf (a copy of
-# overrides/worldserver.conf), so the overrides still win over everything.
+# over worldserver.conf. Two files sort after it: zzz-docker.conf (the bot bridge, from the environment) and
+# zzzz-overrides.conf (a copy of overrides/worldserver.conf), so the overrides still win over everything.
 configure_bots() {
     local d="$ETC/worldserver.conf.d"
     mkdir -p "$d" "${BOT_BRIDGE_DIR:-$ROOT/bridge}"
@@ -144,18 +143,6 @@ configure_bots() {
             echo "Playerbot.Bridge.Enable = 0"
         fi
     } > "$d/zzz-docker.conf"
-    # The deployment's committed server profile (docker/profiles/<name>.conf): after the bots' defaults and the bridge
-    # lines, before the overrides, so a release ships these values and an override still wins.
-    if [ -n "${SERVER_PROFILE:-}" ]; then
-        if [ -f "$ETC/profiles/$SERVER_PROFILE.conf" ]; then
-            { echo "[worldserver]"; cat "$ETC/profiles/$SERVER_PROFILE.conf"; } > "$d/zzz-profile.conf"
-        else
-            echo "[entrypoint] SERVER_PROFILE=$SERVER_PROFILE but no $ETC/profiles/$SERVER_PROFILE.conf: no profile applied" >&2
-            rm -f "$d/zzz-profile.conf"
-        fi
-    else
-        rm -f "$d/zzz-profile.conf"
-    fi
     if [ -f "$OVERRIDES/worldserver.conf" ]; then
         { echo "[worldserver]"; cat "$OVERRIDES/worldserver.conf"; } > "$d/zzzz-overrides.conf"
     else
