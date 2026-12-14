@@ -50,7 +50,7 @@ jobs:
     - name: Build
       run: |
         cd ${{ steps.strings.outputs.build-output-dir }}
-        ninja -k 0
+        ninja
         ninja install
       
     - name: Unit tests
