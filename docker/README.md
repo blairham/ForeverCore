@@ -37,7 +37,7 @@ Forward these ports to the server on your router / firewall (**TCP only**, no UD
 |---|---|---|
 | 1119 | bnetserver | Battle.net login (TLS) |
 | 8081 | bnetserver | login REST API (launcher login, game login ticket) |
-| 8085 | worldserver | the game itself, once in the realm |
+| 8085 | worldserver | the game itself, once in the realm (`WORLD_PORT`; one port per realm) |
 
 Never expose MySQL (3306) or SOAP (7878): they stay on the internal `forever` Docker network, which the
 ForeverCoreClient website joins.
@@ -56,6 +56,52 @@ Or run the ForeverCoreClient website for open sign-up.
 - **Dokploy**: [DOKPLOY.md](DOKPLOY.md).
 - **Local Kubernetes (kind)**: [k8s/README.md](k8s/README.md).
 
+## Several realms
+
+One image runs any number of realms side by side: each realm is a worldserver with its own environment, and one
+bnetserver logs players in to all of them through the shared `auth` database. Unset, every variable below keeps the
+single realm this setup has always run, so an existing realm picks up a new image unchanged.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `REALM_ID` | `70` | worldserver.conf `RealmID`; the `auth.realmlist` row the worldserver keeps and bnetserver updates |
+| `REALM_TYPE` | `pve` | `pve`, `pvp`, `rp` or `rppvp`: worldserver.conf `GameType`, `realmlist.icon`, and the Classic ruleset the realm is listed under (`realmlist.contentSetId`, `Realm.CfgContentSetID`, `Realm.SuperDistrictID`) |
+| `WORLD_PORT` | `8085` | worldserver.conf `WorldServerPort`, `realmlist.port`, and the port docker compose publishes |
+| `AUTH_DB` | `auth` | the shared accounts and realm list (worldserver and bnetserver) |
+| `CHARACTERS_DB` | `characters` | the realm's characters |
+| `PLAYERBOT_DB` | `playerbot` | the bots' database (`Playerbot.SharedDatabase`); the entrypoint imports it into this name |
+| `WORLD_DB` | `world` | world data: share it between realms or give each its own |
+| `HOTFIXES_DB` | `hotfixes` | hotfix data, likewise |
+
+`REALM_TYPE`, with TrinityCore's `RealmType` (`src/server/shared/Realm/Realm.h`) and the Classic 1.60 rulesets
+(`src/server/shared/Realm/Realm.cpp`): the client lists a realm under its ruleset, so the content set is what makes a
+realm show up as PvP or Roleplay.
+
+| `REALM_TYPE` | `GameType` / icon | content set (ruleset) | super district |
+|---|---|---|---|
+| `pve` | 0 (`REALM_TYPE_NORMAL`) | 137 (Normal) | 2 |
+| `pvp` | 1 (`REALM_TYPE_PVP`) | 136 (PvP) | 1 |
+| `rp` | 6 (`REALM_TYPE_RP`) | 138 (Roleplay) | 3 |
+| `rppvp` | 8 (`REALM_TYPE_RPPVP`) | 138 (Roleplay; Classic has no RP-PvP ruleset) | 3 |
+
+At every start the worldserver adds its realm to `auth.realmlist` when the row is missing (with `REALM_NAME`,
+`PUBLIC_ADDRESS` and the first realm's build, `Region` and `Battlegroup`), and sets its port, icon and content set.
+When `PUBLIC_ADDRESS` is in its environment it also keeps the realm's name and addresses current; bnetserver still
+does that for its own `REALM_ID`. `GameType` and the rest in `overrides/worldserver.conf` still win over all of this.
+
+A second realm needs:
+
+- **Its own databases**: `mysql-init` creates the default ones on the first MySQL start only. For another realm, as
+  root: `CREATE DATABASE characters_pvp; GRANT ALL ON characters_pvp.* TO 'trinity'@'%';` and the same for its
+  `playerbot` database (and `world`/`hotfixes` when it has its own). The worldserver fills them on its first start: the
+  updater's auto-setup imports the base schema and the database release into empty databases of any name.
+- **A different `REALM_ID`, `REALM_NAME` and `WORLD_PORT`**: realm names are unique in `realmlist`. Avoid ids 71 to 73: the
+  auth update `2026_10_23_00_auth_remove_unused_ruleset_realms.sql` deletes them whenever it runs.
+- **Its own worldserver service** with that environment, its own published `WORLD_PORT`, and its own `logs` and `bridge`
+  volumes; the game data can be shared read-only.
+- On an `auth` database still empty, the first worldserver to start creates realm 70; a realm with another id adds its
+  row on its next start.
+
 ## Bots
 
 The image builds the PlayerbotV2 bots into worldserver (`BOTS=1`, the default; `BOTS=0` for the plain server). Their
@@ -64,7 +110,8 @@ documented in `src/modules/PlayerbotV2/conf/playerbot.conf.dist`. Change them wi
 `overrides/worldserver.conf`, which the entrypoint loads after the bots' file (e.g. `Playerbot.World.MaxBots = 100`
 on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
 
-- **Shared database**: `mysql-init` creates `playerbot`; the worldserver imports its schema and data on the first start.
+- **Shared database**: `mysql-init` creates `playerbot` (`PLAYERBOT_DB`); the worldserver imports its schema and data on
+  the first start.
   On a MySQL volume created before the bots, create it once as root:
   `CREATE DATABASE playerbot; GRANT ALL ON playerbot.* TO 'trinity'@'%';`
 - **Commanding bots** (`/fb` window, `.bot` commands) needs a GM account: in the worldserver console,
@@ -101,7 +148,8 @@ on a small machine). Count about 2.9 GB of RAM plus 4 MB per awake bot.
 | `docker-compose.yml`, `.env.example` | mysql, worldserver, bnetserver, extractor (profile `tools`). |
 | `entrypoint.sh` | Writes the configs from the environment at start, marks the realm online. |
 | `extract.sh` | Game data extraction (maps, vmaps, and the mmaps navigation mesh; `MMAPS_ONLY=1` for the mesh alone). |
-| `mysql-init/` | Creates the four databases and the TrinityCore user on the first MySQL start. |
+| `mysql-init/` | Creates the databases (named by the `*_DB` variables) and the TrinityCore user on the first MySQL start. |
+| `tests/entrypoint_test.sh` | Checks the realm settings the entrypoint writes (`bash docker/tests/entrypoint_test.sh`, no database needed). |
 | `overrides/` | Your config overrides (`*.example` to start from). |
 | `scripts/` | `gen-certs.sh`, `upload-dokploy.sh`, `pkt-dump.py`. |
 
