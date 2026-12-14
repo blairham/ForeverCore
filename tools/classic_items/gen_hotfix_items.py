@@ -10,8 +10,8 @@ quest rewards come out blank, vendor rows are dropped. This writes the missing r
     mp5, resistances) as stats too, with the 70532 rating per vanilla 1% (14 crit, 10 hit, 12 dodge, 15 parry, 5 block);
   - flags and the other modern columns from the 70532 items of the same class, subclass and slot;
   - the sheathe type from the client's Item.db2 (read next to ItemSparse.db2), which has a row even for these items;
-  - for weapons, shields and held off-hand items, an item_search_name row too: the client lists the weapon slots' transmog
-    appearances from ItemSearchName, so without one the appearance is collected but never shown.
+  - for weapons and transmoggable armor, an item_search_name row too: the client lists transmog appearances from
+    ItemSearchName, so without one the appearance is collected but never shown.
 Other equip, use and chance-on-hit spells are listed in the report. With --effects (the client's ItemEffect, ItemXItemEffect and
 SpellEffect) they are written as item_effect / item_x_item_effect rows, except for items the client links spells to itself: those
 keep the client's spells, and a vanilla equip bonus of the same kind as a linked equip spell gives no stat.
@@ -38,17 +38,28 @@ TABLE_HASH_ITEM_SPARSE = 2442913102
 TABLE_HASH_ITEM_EFFECT = 1073915313
 TABLE_HASH_ITEM_X_ITEM_EFFECT = 13330255
 TABLE_HASH_ITEM_SEARCH_NAME = 428746933
-# The client fills the transmog lists of the weapon slots (main hand, off hand, ranged) from ItemSearchName: an item without a
-# row there is collected but never listed, while armor lists without one. Weapons, shields and held off-hand items get a row.
+# The client fills its transmog lists from ItemSearchName: an item without a row there is collected but never listed. That holds
+# for armor too (the Judgement set was collected and never shown until its rows went out), so every item whose appearance the
+# server collects gets a row: weapons, and the armor slots CollectionMgr::CanAddAppearance accepts.
 SEARCH_NAME_COLUMNS = ['ID', 'Display', 'OverallQualityID', 'ExpansionID', 'MinFactionID', 'MinReputation', 'AllowableClass',
                        'RequiredLevel', 'RequiredSkill', 'RequiredSkillRank', 'RequiredAbility', 'ItemLevel', 'Flags1', 'Flags2',
                        'Flags3', 'Flags4', 'Flags5', 'AllowableRace1', 'AllowableRace2']
 INVTYPE_SHIELD, INVTYPE_HOLDABLE = 14, 23
+ITEM_CLASS_WEAPON, ITEM_CLASS_ARMOR, ITEM_SUBCLASS_ARMOR_MISCELLANEOUS = 2, 4, 0
+# Body, shield, cloak, tabard and held off-hand are collected whatever their subclass; head, shoulders, chest, waist, legs, feet,
+# wrists, hands and robe only when they are not miscellaneous armor (CollectionMgr::CanAddAppearance).
+ARMOR_ANY_SUBCLASS = {4, INVTYPE_SHIELD, 16, 19, INVTYPE_HOLDABLE}
+ARMOR_NOT_MISC = {1, 3, 5, 6, 7, 8, 9, 10, 20}
 
 
 def needs_search_name(v):
-    """Whether the client lists the item in a weapon slot's transmog list (vMaNGOS item_template row)."""
-    return v['class'] == 2 or v['inventory_type'] in (INVTYPE_SHIELD, INVTYPE_HOLDABLE)
+    """Whether the client lists the item in a transmog list (vMaNGOS item_template row)."""
+    if v['class'] == ITEM_CLASS_WEAPON:
+        return True
+    if v['class'] != ITEM_CLASS_ARMOR:
+        return False
+    inv = v['inventory_type']
+    return inv in ARMOR_ANY_SUBCLASS or (inv in ARMOR_NOT_MISC and v['subclass'] != ITEM_SUBCLASS_ARMOR_MISCELLANEOUS)
 EFFECT_COLUMNS = ['ID', 'LegacySlotIndex', 'TriggerType', 'Charges', 'CoolDownMSec', 'CategoryCoolDownMSec', 'SpellCategoryID', 'SpellID',
                   'ChrSpecializationID', 'PlayerConditionID']
 
