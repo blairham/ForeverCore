@@ -1,4 +1,0 @@
-# Certificates from the node's /forever/certs (kind-cluster.yaml mounts the Mac's certs/ there)
-- op: add
-  path: /spec/template/spec/volumes/0
-  value: { name: certs, hostPath: { path: /forever/certs, type: Directory } }

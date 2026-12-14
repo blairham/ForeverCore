@@ -22,10 +22,7 @@
   ],
   "packages": {
     ".": {
-      "package-name": "forevercore-server",
-      "extra-files": [
-        { "type": "generic", "path": "docker/k8s/overlays/eks/kustomization.yaml" }
-      ]
+      "package-name": "forevercore-server"
     }
   }
 }
