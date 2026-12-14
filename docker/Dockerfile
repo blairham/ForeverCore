@@ -99,8 +99,6 @@ COPY --from=build /src/TrinityCore/src/modules/PlayerbotV2/Addon /opt/trinitycor
 # worldserver's auto-setup imports TDB_full_*.sql from its working directory
 COPY --from=tdb /tdb/ /opt/trinitycore/bin/
 COPY docker/entrypoint.sh docker/extract.sh /usr/local/bin/
-# Per-deployment worldserver.conf lines, chosen by SERVER_PROFILE (entrypoint.sh)
-COPY docker/profiles/ /opt/trinitycore/etc/profiles/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/extract.sh \
     && mkdir -p /opt/trinitycore/data /opt/trinitycore/logs /opt/trinitycore/certs /opt/trinitycore/overrides
 
