@@ -1,32 +1,32 @@
 name: Release
 
-# The game server's releases, on the eks branch: this repository builds and publishes the images; blairham/ForeverDeploy
+# The game server's releases, on the release branch (named eks until 2026-12-14): this repository builds and publishes the images; blairham/ForeverDeploy
 # deploys them (its realms/<realm>/versions.env names the tag a realm runs).
 #
-# 1. Every push to eks updates one standing release pull request, "chore(eks): release X.Y.Z": release-please reads the
+# 1. Every push to release updates one standing release pull request, "chore(release): release X.Y.Z": release-please reads the
 #    Conventional Commit subjects since the last release (each a squash-merged PR title, checked by pr-title.yml),
 #    works out the bump and writes the version's CHANGELOG.md section.
 #    Versions are semver release candidates of the next upstream version: upstream (Karrz1/ForeverCore) is at 0.1.42.1,
 #    so ours are 0.1.43-rc.1, 0.1.43-rc.2, ... ("versioning": "prerelease"), published as GitHub prereleases named
 #    "Forever 0.1.43-rc.N". After merging an upstream release at or past that version, start the next line with a
-#    "Release-As: 0.1.44-rc.1" footer in a commit on eks.
+#    "Release-As: 0.1.44-rc.1" footer in a commit on release.
 # 2. Merging that pull request is the release: release-please tags vX.Y.Z and creates the GitHub release, then the
 #    images job builds and pushes forever-trinitycore:vX.Y.Z and forever-bot-bridge:vX.Y.Z to ECR (images.yml).
 #
-# GITHUB_TOKEN is enough here: eks has no required checks, so the release pull request needs no other workflow to
+# GITHUB_TOKEN is enough here: release has no required checks, so the release pull request needs no other workflow to
 # report on it (the launcher repo uses an App token for that reason). It needs "Allow GitHub Actions to create and
 # approve pull requests" on (Settings > Actions > General).
 #
 # Repository variables: AWS_ECR_PUSH_ROLE_ARN, AWS_ACCOUNT_ID, AWS_REGION (optional) (images.yml).
 on:
   push:
-    branches: [eks]
+    branches: [release]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-eks
+  group: release-branch
   cancel-in-progress: false
 
 
@@ -45,7 +45,7 @@ jobs:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
         with:
-          target-branch: eks
+          target-branch: release
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 

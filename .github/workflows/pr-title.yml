@@ -1,11 +1,11 @@
 name: PR title
 
-# Pull requests into eks are squash-merged, so the title becomes the commit subject release-please reads (release.yml):
+# Pull requests into release are squash-merged, so the title becomes the commit subject release-please reads (release.yml):
 # it must be a Conventional Commit, `feat(bots): …`, `fix(barrens): …`, `ci: …`. Pull requests into forever (upstream
 # syncs, fixes on their way upstream) follow upstream's own style and are not checked.
 on:
   pull_request:
-    branches: [eks]
+    branches: [release]
     # `edited` re-runs the check when only the title changes.
     types: [opened, edited, reopened, synchronize]
 
