@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.43-rc.2](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.1...v0.1.43-rc.2) (2026-12-14)
+
+
+### Added
+
+* **sync:** upstream forever-bots, 0.1.42.1 and three bot fixes ([#29](https://github.com/blairham/ForeverCore/issues/29)) ([55ca7df](https://github.com/blairham/ForeverCore/commit/55ca7dfa623a02b0c6349bcbe321de3afdcd80c9))
+
+
+### Fixed
+
+* **build:** eks builds with warnings as errors on Linux, macOS and Windows ([#24](https://github.com/blairham/ForeverCore/issues/24)) ([658426e](https://github.com/blairham/ForeverCore/commit/658426e2cb774e57f7fc57e8c9eb055b85c53f31))
+
+
+### CI
+
+* **release:** a feat advances the rc number below 1.0, not the minor version ([#32](https://github.com/blairham/ForeverCore/issues/32)) ([e7f5373](https://github.com/blairham/ForeverCore/commit/e7f5373f229478c97bcd9a5d261786ba8344b098))
+
 ## [0.1.43-rc.1](https://github.com/blairham/ForeverCore/compare/v0.0.0...v0.1.43-rc.1) (2026-12-14)
 
 
