@@ -14,12 +14,62 @@ OVERRIDES="$ROOT/overrides"
 : "${DB_PORT:=3306}"
 : "${DB_USER:=trinity}"
 : "${DB_PASSWORD:?DB_PASSWORD must be set}"
-: "${PUBLIC_ADDRESS:=127.0.0.1}"
 : "${REALM_LOCAL_ADDRESS:=127.0.0.1}"
 : "${REALM_LOCAL_SUBNET_MASK:=255.255.255.0}"
 : "${REALM_NAME:=Forever}"
-: "${REALM_ID:=70}"
 : "${LOGIN_HOSTNAME:=trinity.actual.battle.net}"
+
+# One image, several realms side by side: everything that tells one realm from another comes from the environment.
+# The defaults are the single realm this image has always run (realm 70, PvE, port 8085, the standard database names).
+#   REALM_ID      auth.realmlist id, worldserver.conf RealmID
+#   REALM_TYPE    pve | pvp | rp | rppvp: GameType, realmlist icon and the Classic ruleset (realm_type_settings below)
+#   WORLD_PORT    worldserver.conf WorldServerPort and the realmlist row's port (what the client connects to)
+#   AUTH_DB       shared by every realm of a flavor (accounts, the realm list)
+#   CHARACTERS_DB, PLAYERBOT_DB    one per realm
+#   WORLD_DB, HOTFIXES_DB          shared or one per realm
+# REALM_PUBLIC is set when PUBLIC_ADDRESS came from the environment: then the worldserver also keeps the realm's name and
+# addresses in auth.realmlist current (the only way a realm other than bnetserver's REALM_ID gets them).
+REALM_PUBLIC="${PUBLIC_ADDRESS:+1}"
+: "${PUBLIC_ADDRESS:=127.0.0.1}"
+: "${REALM_ID:=70}"
+: "${REALM_TYPE:=pve}"
+: "${WORLD_PORT:=8085}"
+: "${AUTH_DB:=auth}"
+: "${CHARACTERS_DB:=characters}"
+: "${WORLD_DB:=world}"
+: "${HOTFIXES_DB:=hotfixes}"
+: "${PLAYERBOT_DB:=playerbot}"
+
+# The values above go into configs and SQL unquoted: refuse anything but plain names and numbers.
+check_realm_env() {
+    local v
+    [[ "$REALM_ID" =~ ^[1-9][0-9]{0,8}$ ]] \
+        || { echo "[entrypoint] ERROR: REALM_ID must be a positive number, got '$REALM_ID'" >&2; exit 1; }
+    [[ "$WORLD_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$WORLD_PORT" -le 65535 ] \
+        || { echo "[entrypoint] ERROR: WORLD_PORT must be a TCP port, got '$WORLD_PORT'" >&2; exit 1; }
+    realm_type_settings >/dev/null
+    for v in AUTH_DB CHARACTERS_DB WORLD_DB HOTFIXES_DB PLAYERBOT_DB; do
+        [[ "${!v}" =~ ^[A-Za-z0-9_]{1,64}$ ]] \
+            || { echo "[entrypoint] ERROR: $v must be a database name of letters, digits and _, got '${!v}'" >&2; exit 1; }
+    done
+}
+
+# realm_type_settings: "<GameType> <contentSetId> <SuperDistrictID>" for REALM_TYPE.
+# GameType is TrinityCore's RealmType (src/server/shared/Realm/Realm.h): REALM_TYPE_NORMAL = 0, REALM_TYPE_PVP = 1,
+# REALM_TYPE_RP = 6, REALM_TYPE_RPPVP = 8. worldserver writes it into auth.realmlist.icon itself at every start
+# (World::SetInitialWorldSettings), and register_realm writes the same value before that.
+# The Classic 1.60 client picks a realm by ruleset, not by icon: realmlist.contentSetId, the ruleset's season (136 PvP,
+# 137 Normal, 138 Roleplay; GetClassicSuperDistrictForContentSet in src/server/shared/Realm/Realm.cpp maps it to the super
+# district 1 PvP, 2 Normal, 3 Roleplay). Classic has no RP-PvP ruleset, so rppvp is listed under Roleplay.
+realm_type_settings() {
+    case "$REALM_TYPE" in
+        pve)   echo "0 137 2" ;;
+        pvp)   echo "1 136 1" ;;
+        rp)    echo "6 138 3" ;;
+        rppvp) echo "8 138 3" ;;
+        *) echo "[entrypoint] ERROR: REALM_TYPE must be pve, pvp, rp or rppvp, got '$REALM_TYPE'" >&2; exit 1 ;;
+    esac
+}
 
 # setkey <file> <key> <value>: replaces "key = ..." or appends it when the .dist has no such line
 # (awk + ENVIRON, so passwords containing & \ | / are written verbatim)
@@ -79,13 +129,18 @@ dbc_locale() {
 }
 
 configure_worldserver() {
-    local f="$ETC/worldserver.conf"
+    local f="$ETC/worldserver.conf" game_type content_set super_district
+    read -r game_type content_set super_district < <(realm_type_settings)
     cp "$ETC/worldserver.conf.dist" "$f"
-    setkey "$f" LoginDatabaseInfo     "$(db_info auth)"
-    setkey "$f" WorldDatabaseInfo     "$(db_info world)"
-    setkey "$f" CharacterDatabaseInfo "$(db_info characters)"
-    setkey "$f" HotfixDatabaseInfo    "$(db_info hotfixes)"
-    setkey "$f" RealmID 70
+    # Databases with other names work with the updater too: Updates.AutoSetup creates a missing one (CREATE DATABASE with
+    # the user's grant on that name) and DBUpdater rewrites the world.table prefixes in sql/custom to the configured name.
+    setkey "$f" LoginDatabaseInfo     "$(db_info "$AUTH_DB")"
+    setkey "$f" WorldDatabaseInfo     "$(db_info "$WORLD_DB")"
+    setkey "$f" CharacterDatabaseInfo "$(db_info "$CHARACTERS_DB")"
+    setkey "$f" HotfixDatabaseInfo    "$(db_info "$HOTFIXES_DB")"
+    setkey "$f" RealmID "$REALM_ID"
+    setkey "$f" WorldServerPort "$WORLD_PORT"
+    setkey "$f" GameType "$game_type"
     setkey "$f" Expansion 0
     setkey "$f" BindIP '"0.0.0.0"'
     setkey "$f" DataDir "\"$ROOT/data\""
@@ -94,8 +149,8 @@ configure_worldserver() {
     setkey "$f" MySQLExecutable '"/usr/bin/mysql"'
     setkey "$f" Network.SkipBuildAuthKeyCheck 1
     setkey "$f" Network.EnterEncryptedModeRegionGroup 8
-    setkey "$f" Realm.CfgContentSetID 137
-    setkey "$f" Realm.SuperDistrictID 2
+    setkey "$f" Realm.CfgContentSetID "$content_set"
+    setkey "$f" Realm.SuperDistrictID "$super_district"
     setkey "$f" Updates.EnableDatabases 15
     setkey "$f" Updates.AutoSetup 1
     setkey "$f" DBC.Locale "$(dbc_locale)"
@@ -134,6 +189,8 @@ configure_bots() {
     {
         echo "[worldserver]"
         echo "# Generated by the Docker entrypoint on every start"
+        # after zz-forever-bots.conf, which names the default "playerbot"
+        echo "Playerbot.SharedDatabase = \"${PLAYERBOT_DB}\""
         if [ "${BOT_BRIDGE:-0}" = 1 ]; then
             # bots talk and act through the bot-bridge container (shared folder BOT_BRIDGE_DIR), which asks a model
             echo "Playerbot.Bridge.Enable = 1"
@@ -151,29 +208,35 @@ configure_bots() {
 }
 
 # The bots' shared database (names, roads, dungeon scripts) is not created by the updater: import it once, when the
-# playerbot database is still empty. The database itself and the grant come from mysql-init (see k8s/README.md for an
-# existing MySQL volume).
+# PLAYERBOT_DB database is still empty. The database itself and the grant come from mysql-init (see k8s/README.md for an
+# existing MySQL volume). The schema file creates and uses `playerbot` by name; another name is substituted on the way in.
 init_playerbot_db() {
     local dir=/src/TrinityCore/sql/playerbot_shared n
     [ -f "$dir/playerbot_shared_schema.sql" ] || return 0
     # SHOW DATABASES lists only the databases this user has rights on (information_schema would answer 0 either way)
-    if [ "$(mysql_q "SHOW DATABASES LIKE 'playerbot'")" != playerbot ]; then
-        echo "[entrypoint] WARNING: the playerbot database is not reachable as ${DB_USER}; the bots run without it." >&2
-        echo "[entrypoint] Create it once as root: CREATE DATABASE playerbot; GRANT ALL ON playerbot.* TO '${DB_USER}'@'%';" >&2
+    if [ "$(mysql_q "SHOW DATABASES LIKE '${PLAYERBOT_DB//_/\\_}'")" != "$PLAYERBOT_DB" ]; then
+        echo "[entrypoint] WARNING: the ${PLAYERBOT_DB} database is not reachable as ${DB_USER}; the bots run without it." >&2
+        echo "[entrypoint] Create it once as root: CREATE DATABASE \`${PLAYERBOT_DB}\`; GRANT ALL ON \`${PLAYERBOT_DB}\`.* TO '${DB_USER}'@'%';" >&2
         return 0
     fi
-    n="$(mysql_q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='playerbot'")"
+    n="$(mysql_q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${PLAYERBOT_DB}'")"
     [ "$n" = 0 ] || return 0
-    echo "[entrypoint] importing the bots' shared database (playerbot)..."
-    MYSQL_PWD="$DB_PASSWORD" mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER" < "$dir/playerbot_shared_schema.sql"
-    MYSQL_PWD="$DB_PASSWORD" mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER" playerbot < "$dir/playerbot_shared_data.sql"
-    echo "[entrypoint] playerbot: $(mysql_q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='playerbot'") tables"
+    echo "[entrypoint] importing the bots' shared database (${PLAYERBOT_DB})..."
+    playerbot_schema_sql "$dir/playerbot_shared_schema.sql" \
+        | MYSQL_PWD="$DB_PASSWORD" mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER"
+    MYSQL_PWD="$DB_PASSWORD" mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER" "$PLAYERBOT_DB" < "$dir/playerbot_shared_data.sql"
+    echo "[entrypoint] ${PLAYERBOT_DB}: $(mysql_q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${PLAYERBOT_DB}'") tables"
+}
+
+# playerbot_schema_sql <file>: the schema dump with its CREATE DATABASE and USE statements naming PLAYERBOT_DB
+playerbot_schema_sql() {
+    sed -E "/^(CREATE DATABASE|USE) /s/\`playerbot\`/\`${PLAYERBOT_DB}\`/" "$1"
 }
 
 configure_bnetserver() {
     local f="$ETC/bnetserver.conf"
     cp "$ETC/bnetserver.conf.dist" "$f"
-    setkey "$f" LoginDatabaseInfo "$(db_info auth)"
+    setkey "$f" LoginDatabaseInfo "$(db_info "$AUTH_DB")"
     setkey "$f" BindIP '"0.0.0.0"'
     setkey "$f" LoginREST.ExternalAddress "$LOGIN_HOSTNAME"
     setkey "$f" LoginREST.LocalAddress "$LOGIN_HOSTNAME"
@@ -258,28 +321,68 @@ write_client_build_override() {
 
 # The realm row is created by the auth updates that worldserver applies on its first start.
 update_realmlist() {
-    echo "[entrypoint] waiting for realm ${REALM_ID} in auth.realmlist (worldserver creates it on first start)..."
-    until [ "$(mysql_q "SELECT COUNT(*) FROM auth.realmlist WHERE id=${REALM_ID}" 2>/dev/null || echo 0)" = "1" ]; do
+    echo "[entrypoint] waiting for realm ${REALM_ID} in ${AUTH_DB}.realmlist (worldserver creates it on first start)..."
+    until [ "$(mysql_q "SELECT COUNT(*) FROM \`${AUTH_DB}\`.realmlist WHERE id=${REALM_ID}" 2>/dev/null || echo 0)" = "1" ]; do
         sleep 5
     done
-    mysql_q "UPDATE auth.realmlist SET name='${REALM_NAME//\'/\'\'}', address='${PUBLIC_ADDRESS}', \
+    mysql_q "UPDATE \`${AUTH_DB}\`.realmlist SET name='${REALM_NAME//\'/\'\'}', address='${PUBLIC_ADDRESS}', \
         localAddress='${REALM_LOCAL_ADDRESS}', localSubnetMask='${REALM_LOCAL_SUBNET_MASK}', flag=0 WHERE id=${REALM_ID}"
     echo "[entrypoint] realm ${REALM_ID}: address=${PUBLIC_ADDRESS} localAddress=${REALM_LOCAL_ADDRESS}"
 }
 
+# register_realm (worldserver, before it starts): the realm's own row in auth.realmlist. bnetserver serves every realm of
+# the auth database but knows only one REALM_ID, so each worldserver looks after its realm: the row is added when it is
+# missing (worldserver stops at start without it), and its port, type (icon) and ruleset (contentSetId) follow the
+# environment. With the defaults that is port 8085, icon 0 and content set 137: what realm 70 already has.
+# On an auth database that is still empty the updater has not created realmlist yet: nothing to do, the auth updates add
+# realm 70 (another REALM_ID gets its row on the next start).
+register_realm() {
+    local game_type content_set super_district realms name
+    read -r game_type content_set super_district < <(realm_type_settings)
+    realms="\`${AUTH_DB}\`.realmlist"
+    if [ "$(mysql_q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${AUTH_DB}' AND table_name='realmlist' AND column_name='contentSetId'")" != 1 ]; then
+        echo "[entrypoint] ${AUTH_DB}.realmlist is not set up yet (first start): the auth updates create it"
+        return 0
+    fi
+    name="${REALM_NAME//\'/\'\'}"
+    if [ "$(mysql_q "SELECT COUNT(*) FROM ${realms} WHERE id=${REALM_ID}")" = 0 ]; then
+        # gamebuild, Region and Battlegroup (the client's 70-1-<id> realm address) as on the first realm; offline (flag 2)
+        # until this worldserver has started
+        echo "[entrypoint] adding realm ${REALM_ID} (${REALM_NAME}) to ${AUTH_DB}.realmlist"
+        mysql_q "INSERT INTO ${realms} (id, name, address, localAddress, localSubnetMask, port, icon, flag, timezone, gamebuild, Region, Battlegroup, contentSetId)
+            SELECT ${REALM_ID}, '${name}', '${PUBLIC_ADDRESS}', '${REALM_LOCAL_ADDRESS}', '${REALM_LOCAL_SUBNET_MASK}', ${WORLD_PORT}, ${game_type}, 2,
+                   COALESCE(MIN(r.timezone), 1), COALESCE(MIN(r.gamebuild), 0), COALESCE(MIN(r.Region), 1), COALESCE(MIN(r.Battlegroup), 1), ${content_set}
+            FROM (SELECT timezone, gamebuild, Region, Battlegroup FROM ${realms} ORDER BY id LIMIT 1) r" \
+            || { echo "[entrypoint] ERROR: could not add realm ${REALM_ID}: REALM_NAME must differ from every other realm's name" >&2; exit 1; }
+    fi
+    mysql_q "UPDATE ${realms} SET port=${WORLD_PORT}, icon=${game_type}, contentSetId=${content_set} WHERE id=${REALM_ID}"
+    if [ -n "$REALM_PUBLIC" ]; then
+        mysql_q "UPDATE ${realms} SET name='${name}', address='${PUBLIC_ADDRESS}', localAddress='${REALM_LOCAL_ADDRESS}',
+            localSubnetMask='${REALM_LOCAL_SUBNET_MASK}' WHERE id=${REALM_ID}" \
+            || { echo "[entrypoint] ERROR: could not rename realm ${REALM_ID}: REALM_NAME must differ from every other realm's name" >&2; exit 1; }
+    fi
+    echo "[entrypoint] realm ${REALM_ID}: ${REALM_TYPE} (GameType ${game_type}, content set ${content_set}), port ${WORLD_PORT}"
+}
+
+# Sourced (docker/tests/entrypoint_test.sh): the functions only
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 case "${1:-worldserver}" in
     worldserver)
         shift || true
+        check_realm_env
         configure_worldserver
         write_client_build_override
         check_data
         check_mmaps
         wait_for_mysql
         init_playerbot_db
+        register_realm
         exec "$ROOT/bin/worldserver" -c "$ETC/worldserver.conf" "$@"
         ;;
     bnetserver)
         shift || true
+        check_realm_env
         configure_bnetserver
         check_certs
         wait_for_mysql
