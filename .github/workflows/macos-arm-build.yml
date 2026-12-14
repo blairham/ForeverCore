@@ -1,8 +1,15 @@
 name: macOS arm64
 
 on:
+  # PRs build once (pull_request); pushes only on the long-lived branches, not on every PR branch too
   push:
+    branches: [forever, eks]
   pull_request:
+
+# A newer push or PR update cancels the run it supersedes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -15,7 +22,9 @@ jobs:
       id: strings
       shell: bash
       run: |
+        echo "build-start=$EPOCHSECONDS" >> "$GITHUB_OUTPUT"
         echo "build-output-dir=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
+        echo "ccache-key-prefix=macos-${{ github.base_ref || github.ref_name }}" >> "$GITHUB_OUTPUT"
 
     - name: Install/Update requirements
       env:
@@ -23,7 +32,7 @@ jobs:
       run: |
         brew update
         brew uninstall openssl@1.1
-        for pkg in mysql openssl readline cmake boost coreutils ninja; do
+        for pkg in mysql openssl readline cmake boost coreutils ninja ccache; do
           brew ls --versions $pkg || brew install $pkg
         done
         brew config
@@ -37,21 +46,39 @@ jobs:
       run: |
          echo "Cores: $(nproc), Arch: $(uname -p)"
         
+    # A PR restores its base branch's objects; only what it changed recompiles
+    - name: Restore ccache
+      uses: actions/cache@v6
+      with:
+        path: ${{ github.workspace }}/.ccache
+        key: ${{ steps.strings.outputs.ccache-key-prefix }}-${{ github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          ${{ steps.strings.outputs.ccache-key-prefix }}-${{ github.ref_name }}-
+          ${{ steps.strings.outputs.ccache-key-prefix }}-
+
     - name: Configure CMake
       env:
         CMAKE_BUILD_TYPE: Debug
+        CMAKE_C_COMPILER_LAUNCHER: ccache
+        CMAKE_CXX_COMPILER_LAUNCHER: ccache
       run: >
         cmake -GNinja -B ${{ steps.strings.outputs.build-output-dir }}
-        -DWITH_WARNINGS=1 -DWITH_WARNINGS_AS_ERRORS=1 -DWITH_COREDEBUG=0 -DUSE_COREPCH=1 -DUSE_SCRIPTPCH=1 -DTOOLS=1 -DSCRIPTS=static -DSERVERS=1 -DBUILD_TESTING=1
+        -DWITH_WARNINGS=1 -DWITH_WARNINGS_AS_ERRORS=1 -DWITH_COREDEBUG=0 -DUSE_COREPCH=0 -DUSE_SCRIPTPCH=0 -DTOOLS=1 -DSCRIPTS=static -DSERVERS=1 -DBUILD_TESTING=1
         -DCMAKE_C_FLAGS_DEBUG="-DNDEBUG" -DCMAKE_CXX_FLAGS_DEBUG="-DNDEBUG"
         -DCMAKE_INSTALL_PREFIX=check_install
         -S ${{ github.workspace }}
 
     - name: Build
+      env:
+        CCACHE_BASEDIR: ${{ github.workspace }}
+        CCACHE_DIR: ${{ github.workspace }}/.ccache
       run: |
+        ccache -z
         cd ${{ steps.strings.outputs.build-output-dir }}
         ninja
         ninja install
+        ccache -s
+        ccache --evict-older-than $(($EPOCHSECONDS - ${{ steps.strings.outputs.build-start }}))s
       
     - name: Unit tests
       run: |
