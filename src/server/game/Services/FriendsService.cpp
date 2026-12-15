@@ -1054,6 +1054,17 @@ BattlenetPresence::BattleTagResult BattlenetPresence::SetBattleTag(WorldSession*
     return BattleTagResult::Ok;
 }
 
+BattlenetPresence::BattleTagResult BattlenetPresence::SetBattleTag(uint32 battlenetAccountId, std::string const& name, std::string& tag)
+{
+    if (!battlenetAccountId)
+        return BattleTagResult::NoAccount;
+    if (!Trinity::BattleTag::IsValidName(name))
+        return BattleTagResult::InvalidName;
+
+    tag = AssignBattleTag(battlenetAccountId, name, false);
+    return tag.empty() ? BattleTagResult::NoFreeNumber : BattleTagResult::Ok;
+}
+
 void BattlenetPresence::OnLogout(WorldSession* session)
 {
     uint32 const accountId = session->GetBattlenetAccountId();
