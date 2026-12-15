@@ -222,6 +222,7 @@ void AddSC_classic_rogue_abilities();
 void AddSC_classic_talents_priest_paladin();
 void AddSC_classic_talents_warlock_druid();
 void AddSC_classic_armory_commands();
+void AddSC_classic_item_commands();
 void AddSC_classic_legacy_commands();
 void AddSC_classic_discord_commands();
 void AddSC_classic_shop_commands();
@@ -443,6 +444,7 @@ void AddClassicScripts()
     AddSC_classic_talents_priest_paladin();
     AddSC_classic_talents_warlock_druid();
     AddSC_classic_armory_commands();
+    AddSC_classic_item_commands();
     AddSC_classic_legacy_commands();
     AddSC_classic_discord_commands();
     AddSC_classic_shop_commands();
