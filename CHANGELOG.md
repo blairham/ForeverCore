@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.43-rc.3](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.2...v0.1.43-rc.3) (2026-12-15)
+
+
+### Fixed
+
+* **account-data:** account-wide keybindings survive a relog on 71139+ clients ([30484e2](https://github.com/blairham/ForeverCore/commit/30484e279573545548076e7ca22b01bc488906b5))
+* **docker:** images name the commit they were built from ([#34](https://github.com/blairham/ForeverCore/issues/34)) ([49c926d](https://github.com/blairham/ForeverCore/commit/49c926dcc6f298c77d95ae35bb4dc0cbab99f10b))
+* **skills:** Skyborne characters save again ([#35](https://github.com/blairham/ForeverCore/issues/35)) ([83b3a84](https://github.com/blairham/ForeverCore/commit/83b3a84a23277a38775a5966d06439312dafb24c))
+
 ## [0.1.43-rc.2](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.1...v0.1.43-rc.2) (2026-12-14)
 
 
