@@ -32,6 +32,13 @@ ARG BUILD_JOBS=4
 ARG BOTS=1
 # TOOLS=1: also build mapextractor / vmap4extractor / vmap4assembler / mmaps_generator
 ARG TOOLS=1
+# REV_*: the commit the sources came from. .git is not in the build context, so without these the server reports
+# "rev. unknown 1970-01-01 (Archived branch)". images.yml passes them; for a local build:
+#   --build-arg REV_HASH="$(git rev-parse --short=12 HEAD)" --build-arg REV_DATE="$(git show -s --format=%ci)" \
+#   --build-arg REV_BRANCH="$(git describe --tags --exact-match 2>/dev/null || git rev-parse --abbrev-ref HEAD)"
+ARG REV_HASH=
+ARG REV_DATE=
+ARG REV_BRANCH=
 WORKDIR /src/TrinityCore/build
 RUN cmake .. \
         -DCMAKE_BUILD_TYPE=Release \
@@ -39,6 +46,9 @@ RUN cmake .. \
         -DTOOLS=${TOOLS} \
         -DWITH_WARNINGS=0 \
         -DWITHOUT_GIT=1 \
+        "-DREV_HASH=${REV_HASH}" \
+        "-DREV_DATE=${REV_DATE}" \
+        "-DREV_BRANCH=${REV_BRANCH}" \
         -DBUILD_PLAYERBOT_V2=${BOTS} \
     && make -j"${BUILD_JOBS}" \
     && make install
