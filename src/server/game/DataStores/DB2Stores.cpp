@@ -3141,6 +3141,30 @@ SkillRaceClassInfoEntry const* DB2Manager::GetSkillRaceClassInfo(uint32 skill, u
     return nullptr;
 }
 
+// Classic 1.60: Darnassian 113 has SkillRaceClassInfo 42 (Availability 1, night elves and both Skyborne, RaceMask bits 3, 32
+// and 33) and 43 (Availability 0, every race but night elves, so bits 32 and 33 too). GetSkillRaceClassInfo returns whichever
+// of the two the multimap holds first, and for a Skyborne character that was 43: the language was dropped at load and learned
+// again as new, so every save inserted a character_skills row that already existed and the whole save was rolled back.
+SkillRaceClassInfoEntry const* DB2Manager::GetAvailableSkillRaceClassInfo(uint32 skill, uint8 race, uint8 class_) const
+{
+    SkillRaceClassInfoEntry const* first = nullptr;
+    for (auto&& [_, skllRaceClassInfo] : Trinity::Containers::MapEqualRange(_skillRaceClassInfoBySkill, skill))
+    {
+        if (!skllRaceClassInfo->RaceMask.IsEmpty() && !(skllRaceClassInfo->RaceMask.HasRace(race)))
+            continue;
+        if (skllRaceClassInfo->ClassMask && !(skllRaceClassInfo->ClassMask & (1 << (class_ - 1))))
+            continue;
+
+        if (skllRaceClassInfo->Availability != 0)
+            return skllRaceClassInfo;
+
+        if (!first)
+            first = skllRaceClassInfo;
+    }
+
+    return first;
+}
+
 std::vector<SkillRaceClassInfoEntry const*> DB2Manager::GetSkillRaceClassInfo(uint32 skill) const
 {
     std::vector<SkillRaceClassInfoEntry const*> result;
