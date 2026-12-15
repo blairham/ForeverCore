@@ -85,7 +85,7 @@ uint32 GameUtilities::HandleGetAllValuesForAttribute(WorldSession const* session
     switch (Trinity::HashFnv1a<>::GetHash(command))
     {
         case Trinity::HashFnv1a<>::GetHash("Command_RealmListRequest_v1"sv):
-            for (std::string& subRegion : sRealmList->GetSubRegions())
+            for (std::string& subRegion : sRealmList->GetSubRegions(session->GetSecurity()))
                 responseValues.emplace_back(std::move(subRegion));
             return ERROR_OK;
         default:
@@ -175,15 +175,22 @@ uint32 GameUtilities::GetLastCharPlayed(WorldSession const* session,
             return -1;
     }, *contentSetFilter) : -1;
 
-    // client 70291 asks with filter -1 when creating a character (character create waits for this realm entry): this realm
-    Optional<Battlenet::RealmHandle> realmId = contentSetId >= 0 ? sRealmList->GetRealmIdForContentSet(uint32(contentSetId))
-        : Optional<Battlenet::RealmHandle>(sRealmList->GetCurrentRealmId());
+    // client 70291 asks with filter -1 when creating a character (character create waits for this realm entry): this realm. Also when
+    // this realm has the ruleset asked for: several realms of one login share a ruleset, and the entry of another one leaves the
+    // client waiting at "Retrieving server information"
+    Optional<Battlenet::RealmHandle> realmId;
+    if (contentSetId < 0 || uint32(contentSetId) == sRealmList->GetCurrentRealmContentSet())
+        realmId = sRealmList->GetCurrentRealmId();
+    else
+        realmId = sRealmList->GetRealmIdForContentSet(uint32(contentSetId), session->GetSecurity());
     if (!realmId)
         realmId = sRealmList->GetFirstRealmId();   // no realm for that ruleset: fall back to the first one
     if (!realmId)
         return ERROR_OK;
 
     std::string realmEntryJson = sRealmList->GetRealmEntryJSON(*realmId, session->GetClientBuild(), session->GetSecurity());
+    TC_LOG_DEBUG("session.rpc", "{} LastCharPlayed for content set {} -> realm {} ({})", session->GetPlayerInfo(), contentSetId,
+        realmId->Realm, realmEntryJson.empty() ? "offline or closed to the account" : "entry sent");
     if (realmEntryJson.empty())
         return ERROR_OK;
 
