@@ -251,6 +251,22 @@ uint32 BotAccountMgr::create_pool_account_locked()
             bnetEmail, password, /*withGameAccount=*/ true, &gameAccountName);
         if (result == AccountOpResult::AOR_NAME_ALREADY_EXIST)
         {
+            // Several realms share one auth database (a central login), but each keeps its pool in its own characters
+            // database. A pool account another realm created is adopted, as a player's account is: the account is
+            // shared and the characters stay per realm. Only a synthetic @playerbot-v2.local address can match here.
+            if (const uint32 bnetId = ::Battlenet::AccountMgr::GetId(bnetEmail))
+            {
+                const uint32 acctId = sAccountMgr->GetId(fmt::format("{}#1", bnetId));
+                if (acctId && pool_.find(acctId) == pool_.end())
+                {
+                    CharacterDatabase.DirectPExecute(
+                        "INSERT INTO playerbot_v2_account (account_id, pseudo_account_idx) VALUES ({}, {})", acctId, idx);
+                    pool_.emplace(acctId, 0);
+                    TC_LOG_INFO("playerbot.v2", "[BotAccountMgr] Adopted pool bnet '{}' (auth_id={}, pseudo_idx={}) from another realm.",
+                                bnetEmail, acctId, idx);
+                    return acctId;
+                }
+            }
             TC_LOG_INFO("playerbot.v2", "[BotAccountMgr] Pool bnet '{}' already exists; retrying.", bnetEmail);
             continue;
         }
