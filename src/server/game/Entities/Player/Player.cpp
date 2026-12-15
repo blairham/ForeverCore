@@ -22760,7 +22760,7 @@ void Player::SaveToDB(LoginDatabaseTransaction loginTransaction, CharacterDataba
     Battlenet::RealmHandle currentRealmId = sRealmList->GetCurrentRealmId();
 
     // one row per realm: the other realms' last played characters stay, for an account that switches between them
-    LoginDatabasePreparedStatement* loginStmt = LoginDatabase.GetPreparedStatement(LOGIN_REP_BNET_LAST_PLAYER_CHARACTERS);
+    LoginDatabasePreparedStatement* loginStmt = LoginDatabase.GetPreparedStatement(LOGIN_INS_BNET_LAST_PLAYER_CHARACTERS);
     loginStmt->setUInt32(0, GetSession()->GetAccountId());
     loginStmt->setUInt8(1, currentRealmId.Region);
     loginStmt->setUInt8(2, currentRealmId.Site);

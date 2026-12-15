@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.43-rc.4](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.3...v0.1.43-rc.4) (2026-12-15)
+
+
+### Added
+
+* **commands:** .item enchant puts a permanent enchant on an equipped item ([4021dfa](https://github.com/blairham/ForeverCore/commit/4021dfaa52b9604e747ac2be8755bda3502563fc))
+
 ## [0.1.43-rc.3](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.2...v0.1.43-rc.3) (2026-12-15)
 
 

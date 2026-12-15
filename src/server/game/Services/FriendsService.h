@@ -105,6 +105,9 @@ namespace BattlenetPresence
     // .battletag: the player picks the name, the server draws the number ("Name#1234")
     TC_GAME_API std::string GetBattleTag(WorldSession const* session);
     TC_GAME_API BattleTagResult SetBattleTag(WorldSession* session, std::string const& name, std::string& tag);
+    // the same for a Battle.net account by id, from the console (the website's sign-up names the account this way);
+    // presence is not refreshed, so it is meant for an account that is not in game
+    TC_GAME_API BattleTagResult SetBattleTag(uint32 battlenetAccountId, std::string const& name, std::string& tag);
 }
 
 #endif // TRINITYCORE_FRIENDS_SERVICE_H
