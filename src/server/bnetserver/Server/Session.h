@@ -101,6 +101,10 @@ namespace Battlenet
         void EndLogin() { _loginInFlight = false; }
         void SetHandshakeDone() { _handshakeDone = true; }
 
+        // the realm picked in the launcher, sent behind the login ticket (0: none): the game opens on it
+        void SetPickedRealmId(uint32 realmId) { _pickedRealmId = realmId; }
+        uint32 GetPickedRealmId() const { return _pickedRealmId; }
+
         uint32 GetSessionId() const { return _sessionId; }
         SystemTimePoint GetCreationTime() const { return _creationTime; }
         void SetClientInstanceId(std::string const& ciid) { _clientInstanceId = ciid; }
@@ -187,6 +191,8 @@ namespace Battlenet
         // requests this connection may send (Network.RequestsPerSecond); over it the connection is closed
         Trinity::Net::RequestRateLimit _requestRateLimit;
         bool _loginInFlight = false;
+
+        uint32 _pickedRealmId = 0;
 
         QueryCallbackProcessor _queryProcessor;
 
