@@ -1993,8 +1993,12 @@ Playerbot.ChatModel.ExtraPrompt     = ""
 #                    talking (the built-in chat model is not loaded next to it). Gathering.ChatModelPerMinute still caps them, and
 #                    the program skips them while players' chat waits. 0 = the built-in chat model or the written talks, as before.
 #                    Also world bots' posts in General and Trade (WTS / WTB / LFM / a question, when Playerbot.Chatter.Suggest.* lets
-#                    a bot post; at most MomentsPerMinute a minute), and now and then another bot answering one there (at most 2 a
-#                    minute). An item or quest named in a post keeps its link. Without a program, the fixed lines as before.
+#                    a bot post; at most MomentsPerMinute a minute), and now and then another bot answering one there (at most
+#                    AnswersPerMinute a minute). An item or quest named in a post keeps its link. Without a program, the fixed lines
+#                    as before. Barrens chat in The Barrens (suggest_barrens: Chuck Norris facts, Mankrik's wife) is posted as
+#                    written, never by the program, and another bot answers three in five of those lines, playing along.
+#   AnswersPerMinute at most this many bot answers to General and Trade posts a minute for the whole server (default 2). Raise it
+#                    for a busy Barrens General. 0 = no answers.
 # chat_in also carries "weather" (the zone's weather) and "time_of_day" (morning, afternoon, evening, night) for small talk.
 Playerbot.Bridge.Enable             = 0
 Playerbot.Bridge.Folder             = "BotBridge"
@@ -2017,6 +2021,7 @@ Playerbot.Bridge.Swearing           = 0
 Playerbot.Bridge.Moments            = 1
 Playerbot.Bridge.MomentsPerMinute   = 6
 Playerbot.Bridge.Talk               = 1
+Playerbot.Bridge.AnswersPerMinute   = 2
 
 # Bot bridge actions (off by default; needs Playerbot.Bridge.Enable = 1): a reply line may also carry ONE action, which the bot
 # does after the server has checked it. Only these words exist, each something a player can already order a bot to do:
