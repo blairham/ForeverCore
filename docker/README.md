@@ -89,8 +89,8 @@ realm show up as PvP or Roleplay.
 
 At every start the worldserver adds its realm to `auth.realmlist` when the row is missing (with `REALM_NAME`,
 `PUBLIC_ADDRESS` and the first realm's build, `Region` and `Battlegroup`), and sets its port, icon and content set.
-When `PUBLIC_ADDRESS` is in its environment it also keeps the realm's name and addresses current; bnetserver still
-does that for its own `REALM_ID`. `GameType` and the rest in `overrides/worldserver.conf` still win over all of this.
+When `PUBLIC_ADDRESS` is in its environment (the entrypoint then sets `REALM_PUBLIC`) it also keeps the realm's name
+and addresses current; bnetserver still does that for its own `REALM_ID`. `GameType` and the rest in `overrides/worldserver.conf` still win over all of this.
 
 A second realm needs:
 
@@ -121,6 +121,22 @@ points only `AUTH_DB_HOST` (and the other `AUTH_DB_` variables) at the login's d
   (`account_access.RealmID` -1), the only one bnetserver reads;
 - shares the login's bot accounts: a bot pool account another realm created is adopted rather than recreated, so its
   characters on this realm sit on the same account, as a player's do.
+
+**How a player reaches a realm.** bnetserver re-reads `realmlist` every `RealmsStateUpdateDelay` seconds (10), so a
+realm that registers appears, and one that stops reads offline, with no bnetserver restart. The game's realm list,
+and the launcher's login reply (`"realms"`), show each realm the account's level for all realms allows. The launcher
+sends the realm picked behind the login ticket (`<ticket>-<realm id>`), and bnetserver hands the game that row's
+`address` (or `localAddress` for a client inside `localSubnetMask`) and `port`, so the game connects straight to that
+realm's worldserver. A pick the account may not enter, or a realm that is offline, falls back to the usual choice.
+
+**Taking a realm away.**
+
+- *For maintenance*: stop its worldserver. The row stays and reads offline: listed, but nobody can join.
+- *From players*: `REALM_SECURITY=3` (or `UPDATE realmlist SET allowedSecurityLevel=3 WHERE id=<id>`): administrators
+  alone see it from bnetserver's next refresh.
+- *For good*: stop its worldserver, then `DELETE FROM realmlist WHERE id=<id>` on the login's auth database. Its
+  characters stay in its own databases; `realmcharacters` and `account_last_played_character` rows for it are unused
+  and can be deleted too. Starting a worldserver with that `REALM_ID` again adds the row back.
 
 ## Bots
 
