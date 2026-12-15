@@ -580,10 +580,11 @@ LoginRESTService::RequestHandlerResult LoginRESTService::HandlePostLauncherLogin
         now, now + LauncherTokenDays * DAY, session->GetRemoteIpAddress().to_string(), tokenId);
 
     std::string gameAccounts;
-    // security: the account's highest account_access level on any realm (0 player ... 3 administrator), so the launcher can
-    // show its server-admin tools to administrators only. Display only: every server-side command checks its own level.
+    // security: the account's account_access level on every realm (RealmID -1; 0 player ... 3 administrator), so the launcher can
+    // show its server-admin tools to administrators only. Not a level on one realm: with several realms on this login, an
+    // administrator of a test realm is not one of the server. Display only: every server-side command checks its own level.
     if (QueryResult accounts = LoginDatabase.PQuery("SELECT a.id, a.username, CAST(COALESCE((SELECT MAX(aa.SecurityLevel) FROM account_access aa "
-        "WHERE aa.AccountID = a.id), 0) AS UNSIGNED) AS security FROM account a WHERE a.battlenet_account = {} ORDER BY a.battlenet_index", accountId))
+        "WHERE aa.AccountID = a.id AND aa.RealmID = -1), 0) AS UNSIGNED) AS security FROM account a WHERE a.battlenet_account = {} ORDER BY a.battlenet_index", accountId))
     {
         do
         {
