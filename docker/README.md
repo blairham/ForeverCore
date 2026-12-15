@@ -117,7 +117,8 @@ points only `AUTH_DB_HOST` (and the other `AUTH_DB_` variables) at the login's d
   the shared accounts (`AUTH_UPDATES=1` overrides this). The client builds of `CLIENT_BUILD` must therefore already be
   accepted by the login (its own `CLIENT_BUILD`);
 - should set `REALM_SECURITY` when it is not for everyone: `REALM_SECURITY=3` shows it to administrators alone, and
-  bnetserver leaves it out of every other account's realm list;
+  bnetserver leaves it out of every other account's realm list. The level is the account's for all realms
+  (`account_access.RealmID` -1), the only one bnetserver reads;
 - shares the login's bot accounts: a bot pool account another realm created is adopted rather than recreated, so its
   characters on this realm sit on the same account, as a player's do.
 

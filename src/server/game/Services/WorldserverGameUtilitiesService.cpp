@@ -85,7 +85,7 @@ uint32 GameUtilities::HandleGetAllValuesForAttribute(WorldSession const* session
     switch (Trinity::HashFnv1a<>::GetHash(command))
     {
         case Trinity::HashFnv1a<>::GetHash("Command_RealmListRequest_v1"sv):
-            for (std::string& subRegion : sRealmList->GetSubRegions())
+            for (std::string& subRegion : sRealmList->GetSubRegions(session->GetSecurity()))
                 responseValues.emplace_back(std::move(subRegion));
             return ERROR_OK;
         default:

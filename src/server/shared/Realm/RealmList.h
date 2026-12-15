@@ -66,7 +66,8 @@ public:
     void SetCurrentRealmId(Battlenet::RealmHandle const& id);
     std::shared_ptr<Realm const> GetCurrentRealm() const;
 
-    std::vector<std::string> GetSubRegions() const;
+    // the sub-regions holding a realm that an account of accountSecurityLevel may enter
+    std::vector<std::string> GetSubRegions(AccountTypes accountSecurityLevel) const;
     Optional<Battlenet::RealmHandle> GetFirstRealmId() const;
     // Classic (1.60+) rulesets: realm serving a season (Cfg_SuperDistrict.ContentSetID), and the season/ruleset of this worldserver's realm.
     // The realm is the first online one of that ruleset that an account of accountSecurityLevel may enter.
@@ -93,7 +94,6 @@ private:
     mutable std::shared_mutex _realmsMutex;
     RealmMap _realms;
     std::map<Battlenet::RealmHandle, std::string> _removedRealms;
-    std::unordered_set<std::string> _subRegions;
     uint32 _updateInterval;
     std::unique_ptr<Trinity::Asio::DeadlineTimer> _updateTimer;
     std::unique_ptr<Trinity::Net::Resolver> _resolver;
