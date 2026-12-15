@@ -172,7 +172,7 @@ uint32 GameUtilities::GetLastCharPlayed(Session const* session,
         }, *filter);
 
         if (filterContentSet >= 0)
-            if (Optional<Battlenet::RealmHandle> rulesetRealm = sRealmList->GetRealmIdForContentSet(uint32(filterContentSet)))
+            if (Optional<Battlenet::RealmHandle> rulesetRealm = sRealmList->GetRealmIdForContentSet(uint32(filterContentSet), session->GetGameAccountInfo()->SecurityLevel))
                 lastPlayerChar = session->GetLastPlayedCharacter(rulesetRealm->GetSubRegionAddress());
     }
 
@@ -214,7 +214,7 @@ uint32 GameUtilities::GetLastCharPlayed(Session const* session,
                 return -1;
         }, *contentSetFilter);
 
-        Optional<Battlenet::RealmHandle> realmId = contentSetId >= 0 ? sRealmList->GetRealmIdForContentSet(uint32(contentSetId)) : Optional<Battlenet::RealmHandle>();
+        Optional<Battlenet::RealmHandle> realmId = contentSetId >= 0 ? sRealmList->GetRealmIdForContentSet(uint32(contentSetId), session->GetGameAccountInfo()->SecurityLevel) : Optional<Battlenet::RealmHandle>();
         if (!realmId)
             realmId = sRealmList->GetFirstRealmId();   // no realm for that ruleset: fall back to the first one
         if (contentSetId >= 0 && realmId)

@@ -68,8 +68,9 @@ public:
 
     std::vector<std::string> GetSubRegions() const;
     Optional<Battlenet::RealmHandle> GetFirstRealmId() const;
-    // Classic (1.60+) rulesets: realm serving a season (Cfg_SuperDistrict.ContentSetID), and the season/ruleset of this worldserver's realm
-    Optional<Battlenet::RealmHandle> GetRealmIdForContentSet(uint32 contentSetId) const;
+    // Classic (1.60+) rulesets: realm serving a season (Cfg_SuperDistrict.ContentSetID), and the season/ruleset of this worldserver's realm.
+    // The realm is the first online one of that ruleset that an account of accountSecurityLevel may enter.
+    Optional<Battlenet::RealmHandle> GetRealmIdForContentSet(uint32 contentSetId, AccountTypes accountSecurityLevel = SEC_PLAYER) const;
     uint32 GetCurrentRealmContentSet() const;
     uint32 GetCurrentRealmSuperDistrict() const;
     // JSONSuperDistrictList entries for the rulesets that have a realm (all of them if none is configured)

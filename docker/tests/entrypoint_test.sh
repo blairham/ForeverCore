@@ -3,7 +3,7 @@
 #   bash docker/tests/entrypoint_test.sh
 # It sources the entrypoint (which then defines its functions and stops), points it at a scratch directory holding
 # the repository's worldserver.conf.dist, and reads back the keys configure_worldserver wrote. register_realm runs
-# against a stand-in for mysql_q that records the SQL it is given.
+# against stand-ins for mysql_q and auth_q that record the SQL they are given, and which server it went to.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,6 +59,23 @@ expect "defaults HotfixDatabaseInfo" "$(db hotfixes)" "$(value "$f" HotfixDataba
 expect "defaults Playerbot.SharedDatabase" '"playerbot"' "$(value "$d/etc/worldserver.conf.d/zzz-docker.conf" Playerbot.SharedDatabase)"
 expect "defaults: one RealmID line" 1 "$(grep -c '^RealmID[ \t]*=' "$f")"
 expect "defaults: one GameType line" 1 "$(grep -c '^GameType[ \t]*=' "$f")"
+expect "defaults Updates.EnableDatabases" 15 "$(value "$f" Updates.EnableDatabases)"
+
+# --- central login: the auth database on another server; this realm leaves its updates to the login's own realm
+d="$TMP/central"
+run_configure "$d" AUTH_DB_HOST=login.example AUTH_DB_PORT=13306 AUTH_DB_USER=realm AUTH_DB_PASSWORD=other \
+    || fail "central: configure_worldserver failed: $(cat "$d/out.log")"
+f="$d/etc/worldserver.conf"
+expect "central LoginDatabaseInfo" '"login.example;13306;realm;other;auth"' "$(value "$f" LoginDatabaseInfo)"
+expect "central CharacterDatabaseInfo" "$(db characters)" "$(value "$f" CharacterDatabaseInfo)"
+expect "central WorldDatabaseInfo" "$(db world)" "$(value "$f" WorldDatabaseInfo)"
+expect "central Updates.EnableDatabases (no auth updates)" 14 "$(value "$f" Updates.EnableDatabases)"
+d="$TMP/central-updates"
+run_configure "$d" AUTH_DB_HOST=login.example AUTH_UPDATES=1 || fail "central AUTH_UPDATES=1: $(cat "$d/out.log")"
+expect "central AUTH_UPDATES=1 Updates.EnableDatabases" 15 "$(value "$d/etc/worldserver.conf" Updates.EnableDatabases)"
+d="$TMP/same-host"
+run_configure "$d" AUTH_DB_HOST=mysql AUTH_DB_PASSWORD=secret || fail "same host: $(cat "$d/out.log")"
+expect "auth on the realm's own server Updates.EnableDatabases" 15 "$(value "$d/etc/worldserver.conf" Updates.EnableDatabases)"
 
 # --- a second realm: every realm variable set
 d="$TMP/second"
@@ -97,7 +114,7 @@ expect "overrides win over REALM_TYPE" 16 "$(value "$d/etc/worldserver.conf" Gam
 
 # --- bad values stop the start
 for bad in REALM_TYPE=hardcore REALM_TYPE=PvP REALM_ID=0 REALM_ID=-1 REALM_ID=7x WORLD_PORT=0 WORLD_PORT=70000 \
-    "CHARACTERS_DB=characters\`; DROP" "PLAYERBOT_DB=a b" "WORLD_DB=world-pvp"; do
+    "CHARACTERS_DB=characters\`; DROP" "PLAYERBOT_DB=a b" "WORLD_DB=world-pvp" AUTH_UPDATES=2 AUTH_DB_PORT=x REALM_SECURITY=4 REALM_SECURITY=gm; do
     d="$TMP/bad"
     rm -rf "$d"
     checks=$((checks + 1))
@@ -113,18 +130,20 @@ expect "schema import database" '`playerbot_pvp` ' "$got"
 got="$(DB_PASSWORD=x bash -c 'source "$1"; playerbot_schema_sql "$2"' _ "$ENTRYPOINT" "$SCHEMA" | cmp - "$SCHEMA" && echo same)"
 expect "schema import unchanged with the default name" same "$got"
 
-# --- register_realm: the SQL it sends (mysql_q replaced by a recorder; the realm row does not exist yet)
+# --- register_realm: the SQL it sends (mysql_q and auth_q replaced by recorders; the realm row does not exist yet)
 register() { # register <answer to "row exists"> [VAR=value ...]
     local exists="$1"; shift
     env -i PATH="$PATH" DB_PASSWORD=x SQL_LOG="$TMP/sql.log" ROW_EXISTS="$exists" "$@" bash -c '
         source "$1"
-        mysql_q() {
+        record() {
             echo "$1" | tr -s " \n" " " >>"$SQL_LOG"; echo >>"$SQL_LOG"
             case "$1" in
                 *information_schema.columns*) echo 1 ;;
                 "SELECT COUNT(*) FROM"*) echo "$ROW_EXISTS" ;;
             esac
         }
+        mysql_q() { echo "realm-server: $1" >>"$SQL_LOG.realm"; record "$1"; }
+        auth_q() { record "$1"; }
         register_realm >/dev/null
     ' _ "$ENTRYPOINT"
 }
@@ -149,6 +168,18 @@ grep -q "address=" "$TMP/sql.log" && fail "register_realm wrote the address with
 checks=$((checks + 1))
 grep -q "UPDATE \`auth\`.realmlist SET port=8085, icon=0, contentSetId=137 WHERE id=70" "$TMP/sql.log" \
     || fail "register_realm defaults: $(cat "$TMP/sql.log")"
+
+checks=$((checks + 1))
+grep -q allowedSecurityLevel "$TMP/sql.log" && fail "register_realm changed allowedSecurityLevel without REALM_SECURITY"
+
+# a test realm on the central login: REALM_SECURITY closes it to players; the realm list goes to the auth server only
+rm -f "$TMP/sql.log" "$TMP/sql.log.realm"
+register 0 REALM_ID=74 REALM_NAME="Forever Test" PUBLIC_ADDRESS=127.0.0.1 REALM_SECURITY=3 AUTH_DB_HOST=login.example
+checks=$((checks + 1))
+grep -q "UPDATE \`auth\`.realmlist SET allowedSecurityLevel=3 WHERE id=74" "$TMP/sql.log" \
+    || fail "register_realm: no allowedSecurityLevel UPDATE: $(cat "$TMP/sql.log")"
+checks=$((checks + 1))
+[ -s "$TMP/sql.log.realm" ] && fail "register_realm sent realm list SQL to the realm's own server: $(cat "$TMP/sql.log.realm")"
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures of $checks checks failed"

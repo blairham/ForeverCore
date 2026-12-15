@@ -176,7 +176,7 @@ uint32 GameUtilities::GetLastCharPlayed(WorldSession const* session,
     }, *contentSetFilter) : -1;
 
     // client 70291 asks with filter -1 when creating a character (character create waits for this realm entry): this realm
-    Optional<Battlenet::RealmHandle> realmId = contentSetId >= 0 ? sRealmList->GetRealmIdForContentSet(uint32(contentSetId))
+    Optional<Battlenet::RealmHandle> realmId = contentSetId >= 0 ? sRealmList->GetRealmIdForContentSet(uint32(contentSetId), session->GetSecurity())
         : Optional<Battlenet::RealmHandle>(sRealmList->GetCurrentRealmId());
     if (!realmId)
         realmId = sRealmList->GetFirstRealmId();   // no realm for that ruleset: fall back to the first one

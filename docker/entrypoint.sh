@@ -40,6 +40,23 @@ REALM_PUBLIC="${PUBLIC_ADDRESS:+1}"
 : "${HOTFIXES_DB:=hotfixes}"
 : "${PLAYERBOT_DB:=playerbot}"
 
+# Central login: the auth database may live on another server than the realm's own databases (one bnetserver and one
+# auth database for every realm, local test realms included). AUTH_DB_HOST/PORT/USER/PASSWORD default to the DB_ ones.
+# A realm whose auth database is elsewhere (AUTH_DB_HOST differs from DB_HOST) leaves that database to its owner: it
+# applies no auth updates (Updates.EnableDatabases without 1), so a test build never migrates the shared accounts.
+# AUTH_UPDATES=1/0 overrides that.
+: "${AUTH_DB_HOST:=$DB_HOST}"
+: "${AUTH_DB_PORT:=$DB_PORT}"
+: "${AUTH_DB_USER:=$DB_USER}"
+: "${AUTH_DB_PASSWORD:=$DB_PASSWORD}"
+if [ -z "${AUTH_UPDATES:-}" ]; then
+    if [ "$AUTH_DB_HOST" = "$DB_HOST" ] && [ "$AUTH_DB_PORT" = "$DB_PORT" ]; then AUTH_UPDATES=1; else AUTH_UPDATES=0; fi
+fi
+# REALM_SECURITY: auth.realmlist.allowedSecurityLevel, the lowest account security level that may enter the realm
+# (0 player, 1 moderator, 2 game master, 3 administrator). bnetserver lists a realm only to accounts allowed in it, so a
+# test realm with REALM_SECURITY=3 is seen by administrators alone. Unset: the row's value is left as it is.
+: "${REALM_SECURITY:=}"
+
 # The values above go into configs and SQL unquoted: refuse anything but plain names and numbers.
 check_realm_env() {
     local v
@@ -48,6 +65,12 @@ check_realm_env() {
     [[ "$WORLD_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$WORLD_PORT" -le 65535 ] \
         || { echo "[entrypoint] ERROR: WORLD_PORT must be a TCP port, got '$WORLD_PORT'" >&2; exit 1; }
     realm_type_settings >/dev/null
+    [[ "$AUTH_UPDATES" =~ ^[01]$ ]] \
+        || { echo "[entrypoint] ERROR: AUTH_UPDATES must be 0 or 1, got '$AUTH_UPDATES'" >&2; exit 1; }
+    [[ "$AUTH_DB_PORT" =~ ^[1-9][0-9]{0,4}$ ]] \
+        || { echo "[entrypoint] ERROR: AUTH_DB_PORT must be a TCP port, got '$AUTH_DB_PORT'" >&2; exit 1; }
+    [ -z "$REALM_SECURITY" ] || [[ "$REALM_SECURITY" =~ ^[0-3]$ ]] \
+        || { echo "[entrypoint] ERROR: REALM_SECURITY must be 0-3, got '$REALM_SECURITY'" >&2; exit 1; }
     for v in AUTH_DB CHARACTERS_DB WORLD_DB HOTFIXES_DB PLAYERBOT_DB; do
         [[ "${!v}" =~ ^[A-Za-z0-9_]{1,64}$ ]] \
             || { echo "[entrypoint] ERROR: $v must be a database name of letters, digits and _, got '${!v}'" >&2; exit 1; }
@@ -101,14 +124,24 @@ apply_overrides() {
 }
 
 db_info() { echo "\"${DB_HOST};${DB_PORT};${DB_USER};${DB_PASSWORD};$1\""; }
+auth_db_info() { echo "\"${AUTH_DB_HOST};${AUTH_DB_PORT};${AUTH_DB_USER};${AUTH_DB_PASSWORD};${AUTH_DB}\""; }
 
 mysql_q() {
     MYSQL_PWD="$DB_PASSWORD" mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER" -N -B -e "$1"
 }
 
+# auth_q: a query against the auth database's server (the central login's, when the realm uses one)
+auth_q() {
+    MYSQL_PWD="$AUTH_DB_PASSWORD" mysql -h"$AUTH_DB_HOST" -P"$AUTH_DB_PORT" -u"$AUTH_DB_USER" -N -B -e "$1"
+}
+
 wait_for_mysql() {
     echo "[entrypoint] waiting for MySQL at ${DB_HOST}:${DB_PORT}..."
     until mysql_q "SELECT 1" >/dev/null 2>&1; do sleep 2; done
+    if [ "$AUTH_DB_HOST:$AUTH_DB_PORT" != "$DB_HOST:$DB_PORT" ]; then
+        echo "[entrypoint] waiting for the auth database at ${AUTH_DB_HOST}:${AUTH_DB_PORT}..."
+        until auth_q "SELECT 1" >/dev/null 2>&1; do sleep 2; done
+    fi
 }
 
 # DBC.Locale: DBC_LOCALE if set, else the first language folder found in data/dbc (the client's language)
@@ -134,7 +167,7 @@ configure_worldserver() {
     cp "$ETC/worldserver.conf.dist" "$f"
     # Databases with other names work with the updater too: Updates.AutoSetup creates a missing one (CREATE DATABASE with
     # the user's grant on that name) and DBUpdater rewrites the world.table prefixes in sql/custom to the configured name.
-    setkey "$f" LoginDatabaseInfo     "$(db_info "$AUTH_DB")"
+    setkey "$f" LoginDatabaseInfo     "$(auth_db_info)"
     setkey "$f" WorldDatabaseInfo     "$(db_info "$WORLD_DB")"
     setkey "$f" CharacterDatabaseInfo "$(db_info "$CHARACTERS_DB")"
     setkey "$f" HotfixDatabaseInfo    "$(db_info "$HOTFIXES_DB")"
@@ -151,7 +184,7 @@ configure_worldserver() {
     setkey "$f" Network.EnterEncryptedModeRegionGroup 8
     setkey "$f" Realm.CfgContentSetID "$content_set"
     setkey "$f" Realm.SuperDistrictID "$super_district"
-    setkey "$f" Updates.EnableDatabases 15
+    setkey "$f" Updates.EnableDatabases "$((AUTH_UPDATES ? 15 : 14))"
     setkey "$f" Updates.AutoSetup 1
     setkey "$f" DBC.Locale "$(dbc_locale)"
     setkey "$f" mmap.enablePathFinding "${MMAP_PATHFINDING:-0}"
@@ -236,7 +269,7 @@ playerbot_schema_sql() {
 configure_bnetserver() {
     local f="$ETC/bnetserver.conf"
     cp "$ETC/bnetserver.conf.dist" "$f"
-    setkey "$f" LoginDatabaseInfo "$(db_info "$AUTH_DB")"
+    setkey "$f" LoginDatabaseInfo "$(auth_db_info)"
     setkey "$f" BindIP '"0.0.0.0"'
     setkey "$f" LoginREST.ExternalAddress "$LOGIN_HOSTNAME"
     setkey "$f" LoginREST.LocalAddress "$LOGIN_HOSTNAME"
@@ -322,10 +355,10 @@ write_client_build_override() {
 # The realm row is created by the auth updates that worldserver applies on its first start.
 update_realmlist() {
     echo "[entrypoint] waiting for realm ${REALM_ID} in ${AUTH_DB}.realmlist (worldserver creates it on first start)..."
-    until [ "$(mysql_q "SELECT COUNT(*) FROM \`${AUTH_DB}\`.realmlist WHERE id=${REALM_ID}" 2>/dev/null || echo 0)" = "1" ]; do
+    until [ "$(auth_q "SELECT COUNT(*) FROM \`${AUTH_DB}\`.realmlist WHERE id=${REALM_ID}" 2>/dev/null || echo 0)" = "1" ]; do
         sleep 5
     done
-    mysql_q "UPDATE \`${AUTH_DB}\`.realmlist SET name='${REALM_NAME//\'/\'\'}', address='${PUBLIC_ADDRESS}', \
+    auth_q "UPDATE \`${AUTH_DB}\`.realmlist SET name='${REALM_NAME//\'/\'\'}', address='${PUBLIC_ADDRESS}', \
         localAddress='${REALM_LOCAL_ADDRESS}', localSubnetMask='${REALM_LOCAL_SUBNET_MASK}', flag=0 WHERE id=${REALM_ID}"
     echo "[entrypoint] realm ${REALM_ID}: address=${PUBLIC_ADDRESS} localAddress=${REALM_LOCAL_ADDRESS}"
 }
@@ -340,24 +373,28 @@ register_realm() {
     local game_type content_set super_district realms name
     read -r game_type content_set super_district < <(realm_type_settings)
     realms="\`${AUTH_DB}\`.realmlist"
-    if [ "$(mysql_q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${AUTH_DB}' AND table_name='realmlist' AND column_name='contentSetId'")" != 1 ]; then
+    if [ "$(auth_q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${AUTH_DB}' AND table_name='realmlist' AND column_name='contentSetId'")" != 1 ]; then
         echo "[entrypoint] ${AUTH_DB}.realmlist is not set up yet (first start): the auth updates create it"
         return 0
     fi
     name="${REALM_NAME//\'/\'\'}"
-    if [ "$(mysql_q "SELECT COUNT(*) FROM ${realms} WHERE id=${REALM_ID}")" = 0 ]; then
+    if [ "$(auth_q "SELECT COUNT(*) FROM ${realms} WHERE id=${REALM_ID}")" = 0 ]; then
         # gamebuild, Region and Battlegroup (the client's 70-1-<id> realm address) as on the first realm; offline (flag 2)
         # until this worldserver has started
         echo "[entrypoint] adding realm ${REALM_ID} (${REALM_NAME}) to ${AUTH_DB}.realmlist"
-        mysql_q "INSERT INTO ${realms} (id, name, address, localAddress, localSubnetMask, port, icon, flag, timezone, gamebuild, Region, Battlegroup, contentSetId)
+        auth_q "INSERT INTO ${realms} (id, name, address, localAddress, localSubnetMask, port, icon, flag, timezone, gamebuild, Region, Battlegroup, contentSetId)
             SELECT ${REALM_ID}, '${name}', '${PUBLIC_ADDRESS}', '${REALM_LOCAL_ADDRESS}', '${REALM_LOCAL_SUBNET_MASK}', ${WORLD_PORT}, ${game_type}, 2,
                    COALESCE(MIN(r.timezone), 1), COALESCE(MIN(r.gamebuild), 0), COALESCE(MIN(r.Region), 1), COALESCE(MIN(r.Battlegroup), 1), ${content_set}
             FROM (SELECT timezone, gamebuild, Region, Battlegroup FROM ${realms} ORDER BY id LIMIT 1) r" \
             || { echo "[entrypoint] ERROR: could not add realm ${REALM_ID}: REALM_NAME must differ from every other realm's name" >&2; exit 1; }
     fi
-    mysql_q "UPDATE ${realms} SET port=${WORLD_PORT}, icon=${game_type}, contentSetId=${content_set} WHERE id=${REALM_ID}"
+    auth_q "UPDATE ${realms} SET port=${WORLD_PORT}, icon=${game_type}, contentSetId=${content_set} WHERE id=${REALM_ID}"
+    if [ -n "$REALM_SECURITY" ]; then
+        auth_q "UPDATE ${realms} SET allowedSecurityLevel=${REALM_SECURITY} WHERE id=${REALM_ID}"
+        echo "[entrypoint] realm ${REALM_ID}: open to accounts of security level ${REALM_SECURITY} and above"
+    fi
     if [ -n "$REALM_PUBLIC" ]; then
-        mysql_q "UPDATE ${realms} SET name='${name}', address='${PUBLIC_ADDRESS}', localAddress='${REALM_LOCAL_ADDRESS}',
+        auth_q "UPDATE ${realms} SET name='${name}', address='${PUBLIC_ADDRESS}', localAddress='${REALM_LOCAL_ADDRESS}',
             localSubnetMask='${REALM_LOCAL_SUBNET_MASK}' WHERE id=${REALM_ID}" \
             || { echo "[entrypoint] ERROR: could not rename realm ${REALM_ID}: REALM_NAME must differ from every other realm's name" >&2; exit 1; }
     fi

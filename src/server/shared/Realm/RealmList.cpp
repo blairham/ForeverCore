@@ -351,11 +351,11 @@ static std::string AddClassicRealmEntryFields(std::string json)
     return json;
 }
 
-Optional<Battlenet::RealmHandle> RealmList::GetRealmIdForContentSet(uint32 contentSetId) const
+Optional<Battlenet::RealmHandle> RealmList::GetRealmIdForContentSet(uint32 contentSetId, AccountTypes accountSecurityLevel) const
 {
     std::shared_lock lock(_realmsMutex);
     for (auto const& [id, realm] : _realms)
-        if (realm->ContentSetId == contentSetId && realm->PopulationLevel != RealmPopulationState::Offline)
+        if (realm->ContentSetId == contentSetId && realm->PopulationLevel != RealmPopulationState::Offline && accountSecurityLevel >= realm->AllowedSecurityLevel)
             return id;
 
     return {};
@@ -423,6 +423,12 @@ std::vector<uint8> RealmList::GetRealmList(uint32 build, AccountTypes accountSec
         for (auto const& [_, realm] : _realms)
         {
             if (realm->Id.GetSubRegionAddress() != subRegion)
+                continue;
+
+            // Central login: every realm of the auth database is in this list, test realms included. A realm closed to the
+            // account's security level (realmlist.allowedSecurityLevel) is left out rather than shown locked, so players
+            // see only the realms they can play on.
+            if (accountSecurityLevel < realm->AllowedSecurityLevel)
                 continue;
 
             JSON::RealmList::RealmListUpdatePart* state = realmList.add_updates();

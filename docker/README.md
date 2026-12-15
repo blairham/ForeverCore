@@ -72,6 +72,9 @@ single realm this setup has always run, so an existing realm picks up a new imag
 | `PLAYERBOT_DB` | `playerbot` | the bots' database (`Playerbot.SharedDatabase`); the entrypoint imports it into this name |
 | `WORLD_DB` | `world` | world data: share it between realms or give each its own |
 | `HOTFIXES_DB` | `hotfixes` | hotfix data, likewise |
+| `AUTH_DB_HOST`, `AUTH_DB_PORT`, `AUTH_DB_USER`, `AUTH_DB_PASSWORD` | the `DB_` values | where the auth database is: another server's for a realm on a central login (below) |
+| `AUTH_UPDATES` | `1`, or `0` when `AUTH_DB_HOST`/`PORT` differ from `DB_HOST`/`PORT` | whether this worldserver applies the auth updates (`Updates.EnableDatabases` 15 or 14) |
+| `REALM_SECURITY` | unset (the row's value stays) | `realmlist.allowedSecurityLevel`: 0 player, 1 moderator, 2 game master, 3 administrator. bnetserver lists a realm only to accounts allowed in |
 
 `REALM_TYPE`, with TrinityCore's `RealmType` (`src/server/shared/Realm/Realm.h`) and the Classic 1.60 rulesets
 (`src/server/shared/Realm/Realm.cpp`): the client lists a realm under its ruleset, so the content set is what makes a
@@ -101,6 +104,22 @@ A second realm needs:
   volumes; the game data can be shared read-only.
 - On an `auth` database still empty, the first worldserver to start creates realm 70; a realm with another id adds its
   row on its next start.
+
+### Central login
+
+Like Battle.net, one bnetserver and one `auth` database can log players in to every realm, wherever each realm runs: a
+realm on another machine (a local test realm, say) keeps its own characters, world, hotfixes and bots databases and
+points only `AUTH_DB_HOST` (and the other `AUTH_DB_` variables) at the login's database. Such a realm:
+
+- registers itself in the login's `realmlist` at start (the same `register_realm` as above), and its worldserver marks it
+  online and offline there, so the login lists it while it runs;
+- applies **no** auth updates: the realm that runs with the login owns the auth schema, so a test build never migrates
+  the shared accounts (`AUTH_UPDATES=1` overrides this). The client builds of `CLIENT_BUILD` must therefore already be
+  accepted by the login (its own `CLIENT_BUILD`);
+- should set `REALM_SECURITY` when it is not for everyone: `REALM_SECURITY=3` shows it to administrators alone, and
+  bnetserver leaves it out of every other account's realm list;
+- shares the login's bot accounts: a bot pool account another realm created is adopted rather than recreated, so its
+  characters on this realm sit on the same account, as a player's do.
 
 ## Bots
 
