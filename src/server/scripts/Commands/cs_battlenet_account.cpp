@@ -42,6 +42,8 @@ public:
         static ChatCommandTable accountSetCommandTable =
         {
             { "password",          HandleAccountSetPasswordCommand,rbac::RBAC_PERM_COMMAND_BNET_ACCOUNT_SET_PASSWORD,       Console::Yes },
+            // an administrator's change of another account, like set password, so it shares that permission
+            { "battletag",         HandleAccountSetBattleTagCommand,rbac::RBAC_PERM_COMMAND_BNET_ACCOUNT_SET_PASSWORD,      Console::Yes },
         };
         static ChatCommandTable accountLockCommandTable =
         {
@@ -91,6 +93,32 @@ public:
                 return true;
             case BattlenetPresence::BattleTagResult::NoAccount:
                 handler->SendSysMessage("This account has no Battle.net account, so it can't have a BattleTag.");
+                break;
+            case BattlenetPresence::BattleTagResult::InvalidName:
+                handler->SendSysMessage("A BattleTag name is 2-12 letters and digits (A-Z, 0-9), starting with a letter.");
+                break;
+            case BattlenetPresence::BattleTagResult::NoFreeNumber:
+                handler->SendSysMessage("That name has no free numbers left, pick another one.");
+                break;
+        }
+        handler->SetSentErrorMessage(true);
+        return false;
+    }
+
+    // .bnetaccount set battletag <email> <name>: give that Battle.net account a BattleTag (a free number is added). The
+    // website's sign-up uses it, over SOAP, so a player picks the name the launcher and friends lists show.
+    static bool HandleAccountSetBattleTagCommand(ChatHandler* handler, std::string accountName, std::string const& name)
+    {
+        // e-mails are stored upper case (Battlenet::AccountMgr::CreateBattlenetAccount)
+        uint32 const accountId = Utf8ToUpperOnlyLatin(accountName) ? Battlenet::AccountMgr::GetId(accountName) : 0;
+        std::string tag;
+        switch (BattlenetPresence::SetBattleTag(accountId, name, tag))
+        {
+            case BattlenetPresence::BattleTagResult::Ok:
+                handler->PSendSysMessage("BattleTag of %s is now %s.", accountName.c_str(), tag.c_str());
+                return true;
+            case BattlenetPresence::BattleTagResult::NoAccount:
+                handler->PSendSysMessage("There is no Battle.net account %s.", accountName.c_str());
                 break;
             case BattlenetPresence::BattleTagResult::InvalidName:
                 handler->SendSysMessage("A BattleTag name is 2-12 letters and digits (A-Z, 0-9), starting with a letter.");
