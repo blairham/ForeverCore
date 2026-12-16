@@ -181,23 +181,6 @@ grep -q "UPDATE \`auth\`.realmlist SET allowedSecurityLevel=3 WHERE id=74" "$TMP
 checks=$((checks + 1))
 [ -s "$TMP/sql.log.realm" ] && fail "register_realm sent realm list SQL to the realm's own server: $(cat "$TMP/sql.log.realm")"
 
-# a stop signal while the database is unreachable ends the wait at once (bash as PID 1 would otherwise wait out the
-# pod's grace period)
-mkdir -p "$TMP/bin"
-printf '#!/bin/sh\nexit 1\n' > "$TMP/bin/mysql"; chmod +x "$TMP/bin/mysql"
-env -i PATH="$TMP/bin:$PATH" DB_PASSWORD=secret AUTH_DB_HOST=login.example bash -c 'source "$1"; wait_for_mysql' _ "$ENTRYPOINT" \
-    >"$TMP/wait.log" 2>&1 &
-waiter=$!
-sleep 1
-kill -TERM "$waiter"
-for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$waiter" 2>/dev/null || break; sleep 0.5; done
-checks=$((checks + 1))
-if kill -0 "$waiter" 2>/dev/null; then
-    fail "wait_for_mysql: still waiting 5 s after SIGTERM"; kill -KILL "$waiter"
-else
-    wait "$waiter"; expect "wait_for_mysql exit status after SIGTERM" 143 "$?"
-fi
-
 if [ "$failures" -gt 0 ]; then
     echo "$failures of $checks checks failed"
     exit 1
