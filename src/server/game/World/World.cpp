@@ -3322,19 +3322,18 @@ void World::UpdateRealmCharCount(uint32 accountId)
 {
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHARACTER_COUNT);
     stmt->setUInt32(0, accountId);
-    _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback([this](PreparedQueryResult result)
+    _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback([this, accountId](PreparedQueryResult result)
     {
-        _UpdateRealmCharCount(std::move(result));
+        _UpdateRealmCharCount(accountId, std::move(result));
     }));
 }
 
-void World::_UpdateRealmCharCount(PreparedQueryResult resultCharCount)
+void World::_UpdateRealmCharCount(uint32 accountId, PreparedQueryResult resultCharCount)
 {
     if (resultCharCount)
     {
         Field* fields = resultCharCount->Fetch();
-        uint32 accountId = fields[0].GetUInt32();
-        uint8 charCount = uint8(fields[1].GetUInt64());
+        uint8 charCount = uint8(fields[0].GetUInt64());
 
         LoginDatabaseTransaction trans = LoginDatabase.BeginTransaction();
 

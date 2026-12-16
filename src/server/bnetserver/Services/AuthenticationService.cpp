@@ -162,7 +162,7 @@ uint32 Authentication::HandleVerifyAuthToken(Session* session, std::string_view 
                 Field* fields = lastPlayerCharactersResult->Fetch();
                 Battlenet::RealmHandle realmId{ fields[1].GetUInt8(), fields[2].GetUInt8(), fields[3].GetUInt32() };
                 Battlenet::LastPlayedCharacterInfo& lastPlayedCharacter = accountInfo->GameAccounts[fields[0].GetUInt32()]
-                    .LastPlayedCharacters[realmId.GetSubRegionAddress()];
+                    .LastPlayedCharacters[realmId.GetAddressString()];
 
                 lastPlayedCharacter.RealmId = realmId;
                 lastPlayedCharacter.CharacterName = fields[4].GetString();

@@ -865,7 +865,7 @@ class TC_GAME_API World
         void UpdateDayCycle();
 
         // callback for UpdateRealmCharacters
-        void _UpdateRealmCharCount(PreparedQueryResult resultCharCount);
+        void _UpdateRealmCharCount(uint32 accountId, PreparedQueryResult resultCharCount);
 
         void InitQuestResetTimes();
         void CheckScheduledResetTimes();

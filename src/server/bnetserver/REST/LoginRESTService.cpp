@@ -597,17 +597,23 @@ LoginRESTService::RequestHandlerResult LoginRESTService::HandlePostLauncherLogin
         } while (accounts->NextRow());
     }
 
-    // realms: those the account may enter, by the same level bnetserver goes by in the game (account_access.RealmID -1), for the
-    // launcher's realm picker. It sends the one picked behind the login ticket ("<ticket>-<realm id>").
+    // realms: the realm groups the account may enter (a group is the realms of one region and battlegroup, one per ruleset: the
+    // game's sub-region), by the same level bnetserver goes by in the game (account_access.RealmID -1), for the launcher's picker.
+    // Each is named after its lowest realm, whose id the launcher sends behind the login ticket ("<ticket>-<realm id>") for the
+    // group picked; online while one of its realms the account may enter is.
+    uint8 security = 0;
+    if (QueryResult level = LoginDatabase.PQuery("SELECT COALESCE(MAX(aa.SecurityLevel), 0) FROM account_access aa JOIN account a ON a.id = aa.AccountID "
+        "WHERE a.battlenet_account = {} AND aa.RealmID = -1", accountId))
+        security = (*level)[0].GetUInt8();
     std::string realms;
-    if (QueryResult realmList = LoginDatabase.PQuery("SELECT r.id, r.name, r.flag FROM realmlist r WHERE r.allowedSecurityLevel <= "
-        "COALESCE((SELECT MAX(aa.SecurityLevel) FROM account_access aa JOIN account a ON a.id = aa.AccountID "
-        "WHERE a.battlenet_account = {} AND aa.RealmID = -1), 0) ORDER BY r.id", accountId))
+    if (QueryResult realmList = LoginDatabase.PQuery("SELECT g.id, g.name, MAX((r.flag & {}) = 0) FROM realmlist r "
+        "JOIN realmlist g ON g.id = (SELECT MIN(f.id) FROM realmlist f WHERE f.Region = r.Region AND f.Battlegroup = r.Battlegroup) "
+        "WHERE r.allowedSecurityLevel <= {} GROUP BY g.id, g.name ORDER BY g.id", uint32(Trinity::Legacy::REALM_FLAG_OFFLINE), security))
     {
         do
         {
             realms += Trinity::StringFormat(R"({}{{"id":{},"name":"{}","online":{}}})", realms.empty() ? "" : ",",
-                (*realmList)[0].GetUInt32(), JsonEscape((*realmList)[1].GetString()), !((*realmList)[2].GetUInt8() & Trinity::Legacy::REALM_FLAG_OFFLINE));
+                (*realmList)[0].GetUInt32(), JsonEscape((*realmList)[1].GetString()), (*realmList)[2].GetInt64() != 0);
         } while (realmList->NextRow());
     }
 

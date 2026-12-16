@@ -24,6 +24,7 @@
 #include "MapUtils.h"
 #include "Memory.h"
 #include "QueryCallback.h"
+#include "RealmList.h"
 #include "ServiceDispatcher.h"
 #include "SessionManager.h"
 #include "SslContext.h"
@@ -303,10 +304,44 @@ void Battlenet::Session::SetClientInfo(uint32 gameAccountId, ClientBuild::Varian
     _clientSecret = clientSecret;
 }
 
-Battlenet::LastPlayedCharacterInfo const* Battlenet::Session::GetLastPlayedCharacter(std::string_view subRegion) const
+void Battlenet::Session::RefreshLastPlayedCharacters()
 {
-    auto itr = _gameAccountInfo->LastPlayedCharacters.find(subRegion);
+    auto itr = _accountInfo->GameAccounts.find(_gameAccountInfo->Id);
+    if (itr == _accountInfo->GameAccounts.end())
+        return;
+
+    itr->second.LastPlayedCharacters.clear();
+    QueryResult result = LoginDatabase.PQuery("SELECT region, battlegroup, realmId, characterName, characterGUID, lastPlayedTime "
+        "FROM account_last_played_character WHERE accountId = {}", _gameAccountInfo->Id);
+    if (!result)
+        return;
+
+    do
+    {
+        Field* fields = result->Fetch();
+        RealmHandle realmId{ fields[0].GetUInt8(), fields[1].GetUInt8(), fields[2].GetUInt32() };
+        LastPlayedCharacterInfo& info = itr->second.LastPlayedCharacters[realmId.GetAddressString()];
+        info.RealmId = realmId;
+        info.CharacterName = fields[3].GetString();
+        info.CharacterGUID = fields[4].GetUInt64();
+        info.LastPlayedTime = fields[5].GetUInt32();
+    } while (result->NextRow());
+}
+
+Battlenet::LastPlayedCharacterInfo const* Battlenet::Session::GetLastPlayedCharacter(std::string_view realmAddress) const
+{
+    auto itr = _gameAccountInfo->LastPlayedCharacters.find(realmAddress);
     return itr != _gameAccountInfo->LastPlayedCharacters.end() ? &itr->second : nullptr;
+}
+
+Battlenet::LastPlayedCharacterInfo const* Battlenet::Session::GetLastPlayedCharacterInSubRegion(std::string_view subRegion) const
+{
+    LastPlayedCharacterInfo const* last = nullptr;
+    for (auto const& [_, info] : _gameAccountInfo->LastPlayedCharacters)
+        if (std::shared_ptr<Realm const> realm = sRealmList->GetRealm(info.RealmId); realm && realm->SubRegion == subRegion)
+            if (!last || info.LastPlayedTime > last->LastPlayedTime)
+                last = &info;
+    return last;
 }
 
 template<bool(Battlenet::Session::*processMethod)()>
