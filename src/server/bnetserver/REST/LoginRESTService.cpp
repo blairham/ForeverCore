@@ -25,6 +25,7 @@
 #include "DatabaseEnv.h"
 #include "IpNetwork.h"
 #include "ProtobufJSON.h"
+#include "Realm.h"
 #include "Resolver.h"
 #include "SslContext.h"
 #include "StringConvert.h"
@@ -580,10 +581,11 @@ LoginRESTService::RequestHandlerResult LoginRESTService::HandlePostLauncherLogin
         now, now + LauncherTokenDays * DAY, session->GetRemoteIpAddress().to_string(), tokenId);
 
     std::string gameAccounts;
-    // security: the account's highest account_access level on any realm (0 player ... 3 administrator), so the launcher can
-    // show its server-admin tools to administrators only. Display only: every server-side command checks its own level.
+    // security: the account's account_access level on every realm (RealmID -1; 0 player ... 3 administrator), so the launcher can
+    // show its server-admin tools to administrators only. Not a level on one realm: with several realms on this login, an
+    // administrator of a test realm is not one of the server. Display only: every server-side command checks its own level.
     if (QueryResult accounts = LoginDatabase.PQuery("SELECT a.id, a.username, CAST(COALESCE((SELECT MAX(aa.SecurityLevel) FROM account_access aa "
-        "WHERE aa.AccountID = a.id), 0) AS UNSIGNED) AS security FROM account a WHERE a.battlenet_account = {} ORDER BY a.battlenet_index", accountId))
+        "WHERE aa.AccountID = a.id AND aa.RealmID = -1), 0) AS UNSIGNED) AS security FROM account a WHERE a.battlenet_account = {} ORDER BY a.battlenet_index", accountId))
     {
         do
         {
@@ -595,9 +597,23 @@ LoginRESTService::RequestHandlerResult LoginRESTService::HandlePostLauncherLogin
         } while (accounts->NextRow());
     }
 
+    // realms: those the account may enter, by the same level bnetserver goes by in the game (account_access.RealmID -1), for the
+    // launcher's realm picker. It sends the one picked behind the login ticket ("<ticket>-<realm id>").
+    std::string realms;
+    if (QueryResult realmList = LoginDatabase.PQuery("SELECT r.id, r.name, r.flag FROM realmlist r WHERE r.allowedSecurityLevel <= "
+        "COALESCE((SELECT MAX(aa.SecurityLevel) FROM account_access aa JOIN account a ON a.id = aa.AccountID "
+        "WHERE a.battlenet_account = {} AND aa.RealmID = -1), 0) ORDER BY r.id", accountId))
+    {
+        do
+        {
+            realms += Trinity::StringFormat(R"({}{{"id":{},"name":"{}","online":{}}})", realms.empty() ? "" : ",",
+                (*realmList)[0].GetUInt32(), JsonEscape((*realmList)[1].GetString()), !((*realmList)[2].GetUInt8() & Trinity::Legacy::REALM_FLAG_OFFLINE));
+        } while (realmList->NextRow());
+    }
+
     TC_LOG_INFO("server.http.login", "[{}, Id {}] launcher auto-login", session->GetClientInfo(), accountId);
-    SendJson(*session, context, Trinity::StringFormat(R"({{"login_ticket":"{}","account_id":{},"email":"{}","game_accounts":[{}]}})",
-        loginTicket, accountId, JsonEscape(email), gameAccounts));
+    SendJson(*session, context, Trinity::StringFormat(R"({{"login_ticket":"{}","account_id":{},"email":"{}","game_accounts":[{}],"realms":[{}]}})",
+        loginTicket, accountId, JsonEscape(email), gameAccounts, realms));
     return RequestHandlerResult::Handled;
 }
 
