@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.43-rc.6](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.5...v0.1.43-rc.6) (2026-12-16)
+
+
+### Added
+
+* realm groups, and ruleset switches land on character select or creation ([61ce93e](https://github.com/blairham/ForeverCore/commit/61ce93e4ecd5154a2e2c13cf7fefdceeff497612))
+
+
+### Fixed
+
+* **docker:** stop promptly with tini as PID 1 and a database wait that exits on TERM ([#50](https://github.com/blairham/ForeverCore/issues/50)) ([8d97da9](https://github.com/blairham/ForeverCore/commit/8d97da941d815f88a8e87006c5b15c443b797df8))
+
 ## [0.1.43-rc.5](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.4...v0.1.43-rc.5) (2026-12-16)
 
 
