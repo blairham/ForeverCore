@@ -17,6 +17,7 @@
 
 #include "WorldserverGameUtilitiesService.h"
 #include "BattlenetRpcErrorCodes.h"
+#include "DatabaseEnv.h"
 #include "IpAddress.h"
 #include "Log.h"
 #include "MapUtils.h"
@@ -24,6 +25,7 @@
 #include "RealmList.h"
 #include "RealmList.pb.h"
 #include "Types.h"
+#include <cstring>
 #include <zlib.h>
 
 namespace Battlenet::Services
@@ -202,7 +204,25 @@ uint32 GameUtilities::GetLastCharPlayed(WorldSession const* session,
     utilityInfo.set_realmpermissions(0x200);
 
     responseValues.emplace_back("Param_RealmEntry"sv, CompressClassicJson("JamJSONRealmEntry:" + realmEntryJson));
-    responseValues.emplace_back("Param_LastPlayedTime"sv, int64(time(nullptr)));
+
+    // a switch to another realm: the character last played there, as bnetserver answers at login, so the client opens character select;
+    // without one it has no character there
+    int64 lastPlayedTime = int64(time(nullptr));
+    if (*realmId != sRealmList->GetCurrentRealmId())
+    {
+        if (QueryResult lastPlayed = LoginDatabase.PQuery("SELECT characterName, characterGUID, lastPlayedTime FROM account_last_played_character "
+            "WHERE accountId = {} AND realmId = {} ORDER BY lastPlayedTime DESC LIMIT 1", session->GetAccountId(), realmId->Realm))
+        {
+            Field* fields = lastPlayed->Fetch();
+            uint64 const guid = fields[1].GetUInt64();
+            std::vector<uint8> guidData(sizeof(guid));
+            std::memcpy(guidData.data(), &guid, sizeof(guid));
+            responseValues.emplace_back("Param_CharacterName"sv, fields[0].GetString());
+            responseValues.emplace_back("Param_CharacterGUID"sv, std::move(guidData));
+            lastPlayedTime = int64(fields[2].GetUInt32());
+        }
+    }
+    responseValues.emplace_back("Param_LastPlayedTime"sv, lastPlayedTime);
     responseValues.emplace_back("Param_UtilityInfo"sv, CompressClassicJson("JSONUtilityInfo:" + ::JSON::Serialize(utilityInfo)));
     return ERROR_OK;
 }

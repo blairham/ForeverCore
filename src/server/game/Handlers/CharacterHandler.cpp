@@ -418,6 +418,43 @@ private:
     bool _isDeletedCharacters = false;
 };
 
+// Classic (1.60+): a ruleset switch opens character select or character creation by the last played character the login database has
+// for the account on that realm. Keep that record and the character count true to the list just loaded: a deleted character leaves
+// them, and a character not played yet is named when there is no other.
+void WorldSession::UpdateLastPlayedCharacter(WorldPackets::Character::EnumCharactersResult const& charEnum) const
+{
+    Battlenet::RealmHandle const realmId = sRealmList->GetCurrentRealmId();
+    LoginDatabaseTransaction trans = LoginDatabase.BeginTransaction();
+
+    std::string guids;
+    WorldPackets::Character::EnumCharactersResult::CharacterInfoBasic const* last = nullptr;
+    for (WorldPackets::Character::EnumCharactersResult::CharacterInfo const& character : charEnum.Characters)
+    {
+        guids += (guids.empty() ? "" : ",") + std::to_string(character.Basic.Guid.GetCounter());
+        if (!last || time_t(character.Basic.LastActiveTime) > time_t(last->LastActiveTime))
+            last = &character.Basic;
+    }
+
+    trans->PAppend("DELETE FROM account_last_played_character WHERE accountId = {} AND realmId = {} AND characterGUID NOT IN ({})",
+        GetAccountId(), realmId.Realm, guids.empty() ? "0" : guids);
+    if (last)
+    {
+        std::string name(last->Name);
+        LoginDatabase.EscapeString(name);
+        trans->PAppend("INSERT IGNORE INTO account_last_played_character (accountId, region, battlegroup, realmId, characterName, characterGUID, lastPlayedTime) "
+            "VALUES ({}, {}, {}, {}, '{}', {}, {})", GetAccountId(), uint32(realmId.Region), uint32(realmId.Site), realmId.Realm, name,
+            last->Guid.GetCounter(), uint32(std::max<time_t>(last->LastActiveTime, 0)));
+    }
+
+    LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_REP_REALM_CHARACTERS);
+    stmt->setUInt8(0, uint8(charEnum.Characters.size()));
+    stmt->setUInt32(1, GetAccountId());
+    stmt->setUInt32(2, realmId.Realm);
+    trans->Append(stmt);
+
+    LoginDatabase.CommitTransaction(trans);
+}
+
 void WorldSession::HandleCharEnum(CharacterDatabaseQueryHolder const& holder)
 {
     WorldPackets::Character::EnumCharactersResult charEnum;
@@ -495,6 +532,9 @@ void WorldSession::HandleCharEnum(CharacterDatabaseQueryHolder const& holder)
         }
         while (result->NextRow() && charEnum.Characters.size() < MAX_CHARACTERS_PER_REALM);
     }
+
+    if (!charEnum.IsDeletedCharacters)
+        UpdateLastPlayedCharacter(charEnum);
 
     for (RaceClassAvailability const& requirement : sObjectMgr->GetRaceClassRequirements())
     {

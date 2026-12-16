@@ -252,6 +252,7 @@ namespace WorldPackets
 
     namespace Character
     {
+        class EnumCharactersResult;
         struct CharacterCreateInfo;
         struct CharacterRenameInfo;
         struct CharCustomizeInfo;
@@ -1307,6 +1308,7 @@ class TC_GAME_API WorldSession
         void LogUnprocessedTail(WorldPacket const* packet);
 
         void HandleCharEnum(CharacterDatabaseQueryHolder const& holder);
+        void UpdateLastPlayedCharacter(WorldPackets::Character::EnumCharactersResult const& charEnum) const;
         void HandleCharEnumOpcode(WorldPackets::Character::EnumCharacters& /*enumCharacters*/);
         void HandleCharUndeleteEnumOpcode(WorldPackets::Character::EnumCharacters& /*enumCharacters*/);
         void HandleCharDeleteOpcode(WorldPackets::Character::CharDelete& charDelete);

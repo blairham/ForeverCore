@@ -175,7 +175,7 @@ uint32 GameUtilities::HandleGetAllValuesForAttribute(Session const* session, std
     return ERROR_RPC_NOT_IMPLEMENTED;
 }
 
-uint32 GameUtilities::GetLastCharPlayed(Session const* session,
+uint32 GameUtilities::GetLastCharPlayed(Session* session,
     std::vector<std::pair<std::string_view, Variant>>& params,
     std::vector<std::pair<std::string_view, Variant>>& responseValues)
 {
@@ -190,6 +190,7 @@ uint32 GameUtilities::GetLastCharPlayed(Session const* session,
     std::string group = std::get<std::string>(*subRegion);
     if (std::shared_ptr<Realm const> picked = GetPickedRealm(session))
         group = picked->SubRegion;
+    session->RefreshLastPlayedCharacters();
     LastPlayedCharacterInfo const* lastPlayerChar = session->GetLastPlayedCharacterInSubRegion(group);
     int64 filterContentSet = -1;
     if (Variant const* filter = FindParamValue(params, "Param_ContentSetIDFilter"))

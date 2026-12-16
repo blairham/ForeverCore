@@ -115,6 +115,8 @@ namespace Battlenet
         uint32 GetGameAccountId() const { return _gameAccountInfo->Id; }
         GameAccountInfo const* GetGameAccountInfo() const { return _gameAccountInfo; }
         GameAccountInfo const* GetGameAccountInfo(uint32 gameAccountId) const;
+        // reads LastPlayedCharacters again: characters are played, made and deleted on the realms while this session is open
+        void RefreshLastPlayedCharacters();
         // the character last played on a realm (its address), and the one last played on any realm of a sub-region (realm group)
         LastPlayedCharacterInfo const* GetLastPlayedCharacter(std::string_view realmAddress) const;
         LastPlayedCharacterInfo const* GetLastPlayedCharacterInSubRegion(std::string_view subRegion) const;
