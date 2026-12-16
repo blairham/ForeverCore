@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.43-rc.5](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.4...v0.1.43-rc.5) (2026-12-16)
+
+
+### Added
+
+* adopt the central login's upstream branches ([766f3ac](https://github.com/blairham/ForeverCore/commit/766f3acb4ba1f0dcc864ea004821f9176347894b))
+* **docker:** realms on a central login ([#45](https://github.com/blairham/ForeverCore/issues/45)) ([9092bf8](https://github.com/blairham/ForeverCore/commit/9092bf8312e6e4b9c47f1cabaa80cb00ed8df1ec))
+
 ## [0.1.43-rc.4](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.3...v0.1.43-rc.4) (2026-12-15)
 
 
