@@ -10,6 +10,13 @@ x-trinity-env: &trinity-env
   DB_PORT: 3306
   DB_USER: ${DB_USER:-trinity}
   DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+  # The realm (README.md, "Several realms"); the defaults are the single realm 70
+  REALM_ID: ${REALM_ID:-70}
+  AUTH_DB: ${AUTH_DB:-auth}
+  CHARACTERS_DB: ${CHARACTERS_DB:-characters}
+  WORLD_DB: ${WORLD_DB:-world}
+  HOTFIXES_DB: ${HOTFIXES_DB:-hotfixes}
+  PLAYERBOT_DB: ${PLAYERBOT_DB:-playerbot}
 
 services:
   mysql:
@@ -21,6 +28,12 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
       DB_USER: ${DB_USER:-trinity}
       DB_PASSWORD: ${DB_PASSWORD}
+      # the databases mysql-init creates on the first start
+      AUTH_DB: ${AUTH_DB:-auth}
+      CHARACTERS_DB: ${CHARACTERS_DB:-characters}
+      WORLD_DB: ${WORLD_DB:-world}
+      HOTFIXES_DB: ${HOTFIXES_DB:-hotfixes}
+      PLAYERBOT_DB: ${PLAYERBOT_DB:-playerbot}
     command:
       - --max-allowed-packet=1G
       - --skip-log-bin
@@ -56,6 +69,8 @@ services:
         condition: service_healthy
     environment:
       <<: *trinity-env
+      REALM_TYPE: ${REALM_TYPE:-pve}     # pve | pvp | rp | rppvp
+      WORLD_PORT: ${WORLD_PORT:-8085}
       MMAP_PATHFINDING: ${MMAP_PATHFINDING:-1}
       CLIENT_BUILD: ${CLIENT_BUILD:-}
       PACKET_LOG: ${PACKET_LOG:-0}   # 1 = packet log (diagnostics, holds chat)
@@ -67,7 +82,7 @@ services:
     tty: true
     stop_grace_period: 2m
     ports:
-      - "8085:8085"
+      - "${WORLD_PORT:-8085}:${WORLD_PORT:-8085}"
     volumes:
       - ${DATA_DIR:-./data}:/opt/trinitycore/data:ro
       - ./overrides:/opt/trinitycore/overrides:ro
