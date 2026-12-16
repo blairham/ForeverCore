@@ -186,6 +186,19 @@ void RealmList::UpdateRealms()
     for (auto itr = existingRealms.begin(); itr != existingRealms.end(); ++itr)
         TC_LOG_INFO("realmlist", "Removed realm \"{}\".", itr->second);
 
+    // Classic (1.60+) super realms: the realms of one region and battlegroup are one sub-region, named after its lowest realm
+    {
+        std::map<std::pair<uint8, uint8>, uint32> lowestRealm;
+        for (auto const& [id, realm] : newRealms)
+        {
+            auto [itr, inserted] = lowestRealm.try_emplace({ id.Region, id.Site }, id.Realm);
+            if (!inserted && id.Realm < itr->second)
+                itr->second = id.Realm;
+        }
+        for (auto const& [id, realm] : newRealms)
+            realm->SubRegion = Battlenet::RealmHandle(id.Region, id.Site, lowestRealm[{ id.Region, id.Site }]).GetAddressString();
+    }
+
     {
         std::scoped_lock lock(_realmsMutex);
 
@@ -235,13 +248,13 @@ std::shared_ptr<Realm const> RealmList::GetCurrentRealm() const
 
 std::vector<std::string> RealmList::GetSubRegions(AccountTypes accountSecurityLevel) const
 {
-    // Classic (1.60+) clients get one sub-region per realm (RealmHandle::GetSubRegionAddress), so one whose realms are all
-    // closed to the account would be an empty realm list, and would give away that the realm exists
+    // one sub-region per realm group (Realm::SubRegion); one whose realms are all closed to the account would be an empty realm
+    // list, and would give away that the group exists
     std::unordered_set<std::string> subRegions;
     std::shared_lock lock(_realmsMutex);
     for (auto const& [id, realm] : _realms)
         if (accountSecurityLevel >= realm->AllowedSecurityLevel)
-            subRegions.insert(id.GetSubRegionAddress());
+            subRegions.insert(realm->SubRegion);
 
     return { subRegions.begin(), subRegions.end() };
 }
@@ -354,11 +367,12 @@ static std::string AddClassicRealmEntryFields(std::string json)
     return json;
 }
 
-Optional<Battlenet::RealmHandle> RealmList::GetRealmIdForContentSet(uint32 contentSetId, AccountTypes accountSecurityLevel) const
+Optional<Battlenet::RealmHandle> RealmList::GetRealmIdForContentSet(uint32 contentSetId, AccountTypes accountSecurityLevel, std::string_view subRegion) const
 {
     std::shared_lock lock(_realmsMutex);
     for (auto const& [id, realm] : _realms)
-        if (realm->ContentSetId == contentSetId && realm->PopulationLevel != RealmPopulationState::Offline && accountSecurityLevel >= realm->AllowedSecurityLevel)
+        if (realm->ContentSetId == contentSetId && realm->PopulationLevel != RealmPopulationState::Offline && accountSecurityLevel >= realm->AllowedSecurityLevel
+            && (subRegion.empty() || realm->SubRegion == subRegion))
             return id;
 
     return {};
@@ -378,7 +392,7 @@ uint32 RealmList::GetCurrentRealmSuperDistrict() const
     return sConfigMgr->GetIntDefault("Realm.SuperDistrictID", 2);
 }
 
-std::string RealmList::GetClassicSuperDistrictListEntries() const
+std::string RealmList::GetClassicSuperDistrictListEntries(AccountTypes accountSecurityLevel, std::string_view subRegion) const
 {
     std::string entries, allEntries;
     for (uint32 superDistrictId = 1; superDistrictId <= 5; ++superDistrictId)
@@ -388,7 +402,7 @@ std::string RealmList::GetClassicSuperDistrictListEntries() const
 
         // only offer rulesets with a realm, like the real Classic realm list
         if (uint32 contentSetId = GetClassicContentSetForSuperDistrict(superDistrictId))
-            if (GetRealmIdForContentSet(contentSetId))
+            if (GetRealmIdForContentSet(contentSetId, accountSecurityLevel, subRegion))
                 entries += (entries.empty() ? "" : ",") + entry;
     }
     return entries.empty() ? allEntries : entries;
@@ -418,6 +432,17 @@ std::string RealmList::GetRealmEntryJSON(Battlenet::RealmHandle const& id, uint3
     return { };
 }
 
+std::string RealmList::GetSubRegionOf(Battlenet::RealmHandle const& id) const
+{
+    if (std::shared_ptr<Realm> const* realm = Trinity::Containers::MapGetValuePtr(_realms, id))
+        return (*realm)->SubRegion;
+    // a removed realm: its group's, while the group has realms left
+    for (auto const& [other, realm] : _realms)
+        if (other.Region == id.Region && other.Site == id.Site)
+            return realm->SubRegion;
+    return id.GetAddressString();
+}
+
 std::vector<uint8> RealmList::GetRealmList(uint32 build, AccountTypes accountSecurityLevel, std::string const& subRegion) const
 {
     JSON::RealmList::RealmListUpdates realmList;
@@ -425,7 +450,7 @@ std::vector<uint8> RealmList::GetRealmList(uint32 build, AccountTypes accountSec
         std::shared_lock lock(_realmsMutex);
         for (auto const& [_, realm] : _realms)
         {
-            if (realm->Id.GetSubRegionAddress() != subRegion)
+            if (realm->SubRegion != subRegion)
                 continue;
 
             // Central login: every realm of the auth database is in this list, test realms included. A realm closed to the
@@ -441,7 +466,7 @@ std::vector<uint8> RealmList::GetRealmList(uint32 build, AccountTypes accountSec
 
         for (auto const& [id, _] : _removedRealms)
         {
-            if (id.GetSubRegionAddress() != subRegion)
+            if (GetSubRegionOf(id) != subRegion)
                 continue;
 
             JSON::RealmList::RealmListUpdatePart* state = realmList.add_updates();

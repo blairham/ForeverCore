@@ -146,11 +146,13 @@ static std::vector<uint8> CompressClassicJson(std::string const& json)
 }
 
 // Classic (1.60+) super districts (gameplay rulesets), same answer as bnetserver's GameUtilities
-uint32 GameUtilities::GetSuperDistrictList(WorldSession const* /*session*/,
+uint32 GameUtilities::GetSuperDistrictList(WorldSession const* session,
     std::vector<std::pair<std::string_view, Variant>>& /*params*/,
     std::vector<std::pair<std::string_view, Variant>>& responseValues)
 {
-    std::string superDistricts = sRealmList->GetClassicSuperDistrictListEntries();
+    // the rulesets of this realm's group (its sub-region): a test realm's group never offers the main realms' rulesets
+    std::shared_ptr<Realm const> currentRealm = sRealmList->GetCurrentRealm();
+    std::string superDistricts = sRealmList->GetClassicSuperDistrictListEntries(session->GetSecurity(), currentRealm ? std::string_view(currentRealm->SubRegion) : std::string_view());
 
     std::vector<uint8> json = CompressClassicJson(Trinity::StringFormat(R"(JSONSuperDistrictList:{{"superDistricts":[{}]}})", superDistricts));
     if (json.empty())
@@ -181,6 +183,8 @@ uint32 GameUtilities::GetLastCharPlayed(WorldSession const* session,
     Optional<Battlenet::RealmHandle> realmId;
     if (contentSetId < 0 || uint32(contentSetId) == sRealmList->GetCurrentRealmContentSet())
         realmId = sRealmList->GetCurrentRealmId();
+    else if (std::shared_ptr<Realm const> currentRealm = sRealmList->GetCurrentRealm())
+        realmId = sRealmList->GetRealmIdForContentSet(uint32(contentSetId), session->GetSecurity(), currentRealm->SubRegion);   // in this realm's group
     else
         realmId = sRealmList->GetRealmIdForContentSet(uint32(contentSetId), session->GetSecurity());
     if (!realmId)

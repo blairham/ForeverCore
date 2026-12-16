@@ -24,6 +24,7 @@
 #include "MapUtils.h"
 #include "Memory.h"
 #include "QueryCallback.h"
+#include "RealmList.h"
 #include "ServiceDispatcher.h"
 #include "SessionManager.h"
 #include "SslContext.h"
@@ -303,10 +304,20 @@ void Battlenet::Session::SetClientInfo(uint32 gameAccountId, ClientBuild::Varian
     _clientSecret = clientSecret;
 }
 
-Battlenet::LastPlayedCharacterInfo const* Battlenet::Session::GetLastPlayedCharacter(std::string_view subRegion) const
+Battlenet::LastPlayedCharacterInfo const* Battlenet::Session::GetLastPlayedCharacter(std::string_view realmAddress) const
 {
-    auto itr = _gameAccountInfo->LastPlayedCharacters.find(subRegion);
+    auto itr = _gameAccountInfo->LastPlayedCharacters.find(realmAddress);
     return itr != _gameAccountInfo->LastPlayedCharacters.end() ? &itr->second : nullptr;
+}
+
+Battlenet::LastPlayedCharacterInfo const* Battlenet::Session::GetLastPlayedCharacterInSubRegion(std::string_view subRegion) const
+{
+    LastPlayedCharacterInfo const* last = nullptr;
+    for (auto const& [_, info] : _gameAccountInfo->LastPlayedCharacters)
+        if (std::shared_ptr<Realm const> realm = sRealmList->GetRealm(info.RealmId); realm && realm->SubRegion == subRegion)
+            if (!last || info.LastPlayedTime > last->LastPlayedTime)
+                last = &info;
+    return last;
 }
 
 template<bool(Battlenet::Session::*processMethod)()>

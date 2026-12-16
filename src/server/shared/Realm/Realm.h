@@ -113,7 +113,6 @@ namespace Battlenet
 
         uint32 GetAddress() const { return (Region << 24) | (Site << 16) | uint16(Realm); }
         std::string GetAddressString() const;
-        std::string GetSubRegionAddress() const;
     };
 }
 
@@ -156,6 +155,9 @@ struct TC_SHARED_API Realm
     AccountTypes AllowedSecurityLevel;
     RealmPopulationState PopulationLevel;
     uint32 ContentSetId = 0;    // Classic (1.60+): season of the realm's ruleset (realmlist.contentSetId), see GetClassicSuperDistrictForContentSet
+    // Classic (1.60+) super realm: the realms of one region and battlegroup (realmlist.Battlegroup, a realm group such as the
+    // main realms or a test realm) are one sub-region, with one realm per ruleset. Its address is its lowest realm's.
+    std::string SubRegion;
 
     void SetName(std::string name);
 
