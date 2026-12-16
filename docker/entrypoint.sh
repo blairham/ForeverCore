@@ -127,15 +127,18 @@ db_info() { echo "\"${DB_HOST};${DB_PORT};${DB_USER};${DB_PASSWORD};$1\""; }
 auth_db_info() { echo "\"${AUTH_DB_HOST};${AUTH_DB_PORT};${AUTH_DB_USER};${AUTH_DB_PASSWORD};${AUTH_DB}\""; }
 
 mysql_q() {
-    MYSQL_PWD="$DB_PASSWORD" mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER" -N -B -e "$1"
+    MYSQL_PWD="$DB_PASSWORD" mysql --connect-timeout=5 -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USER" -N -B -e "$1"
 }
 
 # auth_q: a query against the auth database's server (the central login's, when the realm uses one)
 auth_q() {
-    MYSQL_PWD="$AUTH_DB_PASSWORD" mysql -h"$AUTH_DB_HOST" -P"$AUTH_DB_PORT" -u"$AUTH_DB_USER" -N -B -e "$1"
+    MYSQL_PWD="$AUTH_DB_PASSWORD" mysql --connect-timeout=5 -h"$AUTH_DB_HOST" -P"$AUTH_DB_PORT" -u"$AUTH_DB_USER" -N -B -e "$1"
 }
 
 wait_for_mysql() {
+    # bash as PID 1 ignores SIGTERM unless it is trapped: without this a pod stopped while its database is unreachable
+    # waits out its whole grace period. The server itself is exec'd and handles the signal on its own.
+    trap 'echo "[entrypoint] stopped while waiting for the database"; exit 143' TERM INT
     echo "[entrypoint] waiting for MySQL at ${DB_HOST}:${DB_PORT}..."
     until mysql_q "SELECT 1" >/dev/null 2>&1; do sleep 2; done
     if [ "$AUTH_DB_HOST:$AUTH_DB_PORT" != "$DB_HOST:$DB_PORT" ]; then

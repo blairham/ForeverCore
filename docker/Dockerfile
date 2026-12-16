@@ -85,9 +85,11 @@ RUN curl -fL --retry 3 -o tdb.7z "${TDB_URL}" \
 # service (Ollama) what each bot says and does, writes the answers back. Standard library only.
 #   docker build --target bot-bridge -f docker/Dockerfile .
 FROM python:3.12-slim AS bot-bridge
+# tini as PID 1 (see the runtime stage): python as PID 1 ignores SIGTERM, and every stop waited out the grace period
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
 COPY src/modules/PlayerbotV2/tools/bot_bridge_ollama.py /app/bot_bridge_ollama.py
 ENV PYTHONUNBUFFERED=1
-ENTRYPOINT ["python", "/app/bot_bridge_ollama.py"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "python", "/app/bot_bridge_ollama.py"]
 
 ############################ runtime ############################
 FROM ubuntu:${UBUNTU_VERSION}
@@ -95,7 +97,7 @@ FROM ubuntu:${UBUNTU_VERSION}
 ARG DEBIAN_FRONTEND=noninteractive
 # mysql-client is required: the TrinityCore DB updater shells out to the `mysql` binary
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates tzdata mysql-client \
+        ca-certificates tzdata mysql-client tini \
         libmysqlclient21 libssl3t64 libbz2-1.0 libreadline8t64 libncurses6 \
         libboost-filesystem1.83.0 libboost-program-options1.83.0 libboost-regex1.83.0 \
         libboost-locale1.83.0 libboost-thread1.83.0 libboost-iostreams1.83.0 \
@@ -114,5 +116,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/extract.sh \
 
 ENV LD_LIBRARY_PATH=/opt/trinitycore/lib
 WORKDIR /opt/trinitycore/bin
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+# tini is PID 1: it forwards a stop signal to the entrypoint's whole process group (-g) and reaps zombies. A shell or
+# python as PID 1 ignores SIGTERM unless it traps it, so a stop waited out the pod's grace period; the servers
+# themselves handle the signal once exec'd.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["worldserver"]
