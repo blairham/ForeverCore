@@ -434,8 +434,8 @@ std::string RealmList::GetRealmEntryJSON(Battlenet::RealmHandle const& id, uint3
 
 std::string RealmList::GetSubRegionOf(Battlenet::RealmHandle const& id) const
 {
-    if (std::shared_ptr<Realm> const* realm = Trinity::Containers::MapGetValuePtr(_realms, id))
-        return (*realm)->SubRegion;
+    if (auto itr = _realms.find(id); itr != _realms.end())
+        return itr->second->SubRegion;
     // a removed realm: its group's, while the group has realms left
     for (auto const& [other, realm] : _realms)
         if (other.Region == id.Region && other.Site == id.Site)
