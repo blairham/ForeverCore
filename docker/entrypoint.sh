@@ -56,6 +56,9 @@ fi
 # (0 player, 1 moderator, 2 game master, 3 administrator). bnetserver lists a realm only to accounts allowed in it, so a
 # test realm with REALM_SECURITY=3 is seen by administrators alone. Unset: the row's value is left as it is.
 : "${REALM_SECURITY:=}"
+# REALM_GROUP: auth.realmlist.Battlegroup (1-255). The realms of one group are one sub-region in the game, the "super realm" whose
+# ruleset screen offers one card per realm (a main group, a test group); the launcher lists groups. Unset: the first realm's.
+: "${REALM_GROUP:=}"
 
 # The values above go into configs and SQL unquoted: refuse anything but plain names and numbers.
 check_realm_env() {
@@ -71,6 +74,8 @@ check_realm_env() {
         || { echo "[entrypoint] ERROR: AUTH_DB_PORT must be a TCP port, got '$AUTH_DB_PORT'" >&2; exit 1; }
     [ -z "$REALM_SECURITY" ] || [[ "$REALM_SECURITY" =~ ^[0-3]$ ]] \
         || { echo "[entrypoint] ERROR: REALM_SECURITY must be 0-3, got '$REALM_SECURITY'" >&2; exit 1; }
+    [ -z "$REALM_GROUP" ] || { [[ "$REALM_GROUP" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$REALM_GROUP" -le 255 ]; } \
+        || { echo "[entrypoint] ERROR: REALM_GROUP must be 1-255, got '$REALM_GROUP'" >&2; exit 1; }
     for v in AUTH_DB CHARACTERS_DB WORLD_DB HOTFIXES_DB PLAYERBOT_DB; do
         [[ "${!v}" =~ ^[A-Za-z0-9_]{1,64}$ ]] \
             || { echo "[entrypoint] ERROR: $v must be a database name of letters, digits and _, got '${!v}'" >&2; exit 1; }
@@ -384,11 +389,15 @@ register_realm() {
         echo "[entrypoint] adding realm ${REALM_ID} (${REALM_NAME}) to ${AUTH_DB}.realmlist"
         auth_q "INSERT INTO ${realms} (id, name, address, localAddress, localSubnetMask, port, icon, flag, timezone, gamebuild, Region, Battlegroup, contentSetId)
             SELECT ${REALM_ID}, '${name}', '${PUBLIC_ADDRESS}', '${REALM_LOCAL_ADDRESS}', '${REALM_LOCAL_SUBNET_MASK}', ${WORLD_PORT}, ${game_type}, 2,
-                   COALESCE(MIN(r.timezone), 1), COALESCE(MIN(r.gamebuild), 0), COALESCE(MIN(r.Region), 1), COALESCE(MIN(r.Battlegroup), 1), ${content_set}
+                   COALESCE(MIN(r.timezone), 1), COALESCE(MIN(r.gamebuild), 0), COALESCE(MIN(r.Region), 1), ${REALM_GROUP:-COALESCE(MIN(r.Battlegroup), 1)}, ${content_set}
             FROM (SELECT timezone, gamebuild, Region, Battlegroup FROM ${realms} ORDER BY id LIMIT 1) r" \
             || { echo "[entrypoint] ERROR: could not add realm ${REALM_ID}: REALM_NAME must differ from every other realm's name" >&2; exit 1; }
     fi
     auth_q "UPDATE ${realms} SET port=${WORLD_PORT}, icon=${game_type}, contentSetId=${content_set} WHERE id=${REALM_ID}"
+    if [ -n "$REALM_GROUP" ]; then
+        auth_q "UPDATE ${realms} SET Battlegroup=${REALM_GROUP} WHERE id=${REALM_ID}"
+        echo "[entrypoint] realm ${REALM_ID}: in realm group ${REALM_GROUP}"
+    fi
     if [ -n "$REALM_SECURITY" ]; then
         auth_q "UPDATE ${realms} SET allowedSecurityLevel=${REALM_SECURITY} WHERE id=${REALM_ID}"
         echo "[entrypoint] realm ${REALM_ID}: open to accounts of security level ${REALM_SECURITY} and above"

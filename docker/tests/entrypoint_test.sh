@@ -181,6 +181,16 @@ grep -q "UPDATE \`auth\`.realmlist SET allowedSecurityLevel=3 WHERE id=74" "$TMP
 checks=$((checks + 1))
 [ -s "$TMP/sql.log.realm" ] && fail "register_realm sent realm list SQL to the realm's own server: $(cat "$TMP/sql.log.realm")"
 
+# REALM_GROUP: the realm's battlegroup (its group, one sub-region in the game), on a new row and on every start
+rm -f "$TMP/sql.log" "$TMP/sql.log.realm"
+register 0 REALM_ID=80 REALM_NAME=PTR PUBLIC_ADDRESS=127.0.0.1 REALM_GROUP=2 AUTH_DB_HOST=login.example
+checks=$((checks + 1))
+grep -q "UPDATE \`auth\`.realmlist SET Battlegroup=2 WHERE id=80" "$TMP/sql.log" \
+    || fail "register_realm: no Battlegroup UPDATE: $(cat "$TMP/sql.log")"
+checks=$((checks + 1))
+d="$TMP/badgroup"
+run_configure "$d" REALM_GROUP=0 && fail "REALM_GROUP=0 accepted"
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures of $checks checks failed"
     exit 1
