@@ -13,7 +13,7 @@ FROM ubuntu:${UBUNTU_VERSION} AS build
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates cmake make gcc g++ clang \
+        ca-certificates cmake make gcc g++ clang ccache \
         libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev \
     && rm -rf /var/lib/apt/lists/*
 
@@ -39,8 +39,18 @@ ARG TOOLS=1
 ARG REV_HASH=
 ARG REV_DATE=
 ARG REV_BRANCH=
+# ccache: compiled objects persist across builds in a BuildKit cache mount (id forevercore-ccache), so a rebuild
+# recompiles only the files a change touched (as the CI build does since #31). Precompiled headers are off because
+# ccache cannot reuse objects built through them. The cache lives in the builder, never in the image; clear it with
+#   docker builder prune --filter id=forevercore-ccache   (or: docker buildx prune)
+ENV CCACHE_DIR=/root/.ccache \
+    CCACHE_BASEDIR=/src/TrinityCore \
+    CCACHE_MAXSIZE=15G \
+    CCACHE_COMPILERCHECK=content \
+    CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime,time_macros
 WORKDIR /src/TrinityCore/build
-RUN cmake .. \
+RUN --mount=type=cache,id=forevercore-ccache,target=/root/.ccache \
+    cmake .. \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/trinitycore \
         -DTOOLS=${TOOLS} \
@@ -50,12 +60,19 @@ RUN cmake .. \
         "-DREV_DATE=${REV_DATE}" \
         "-DREV_BRANCH=${REV_BRANCH}" \
         -DBUILD_PLAYERBOT_V2=${BOTS} \
+        -DUSE_COREPCH=0 \
+        -DUSE_SCRIPTPCH=0 \
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    && ccache -z \
     && make -j"${BUILD_JOBS}" \
-    && make install
+    && make install \
+    && ccache -s
 
 # CascLib opens every CASC file O_RDWR on Linux, which fails (EROFS) on the read-only client mount used by the
 # extractor service. Fall back to O_RDONLY: the extractors only read. (Separate layer: incremental rebuild only.)
-RUN sed -i 's|handle = open(szFileName, oflag \| O_LARGEFILE);|handle = open(szFileName, oflag \| O_LARGEFILE);\n        if(handle == -1 \&\& oflag == O_RDWR \&\& (errno == EROFS \|\| errno == EACCES))\n            handle = open(szFileName, O_RDONLY \| O_LARGEFILE);|' \
+RUN --mount=type=cache,id=forevercore-ccache,target=/root/.ccache \
+    sed -i 's|handle = open(szFileName, oflag \| O_LARGEFILE);|handle = open(szFileName, oflag \| O_LARGEFILE);\n        if(handle == -1 \&\& oflag == O_RDWR \&\& (errno == EROFS \|\| errno == EACCES))\n            handle = open(szFileName, O_RDONLY \| O_LARGEFILE);|' \
         /src/TrinityCore/dep/CascLib/src/common/FileStream.cpp \
     && grep -q "errno == EROFS" /src/TrinityCore/dep/CascLib/src/common/FileStream.cpp \
     && make -j"${BUILD_JOBS}" \
