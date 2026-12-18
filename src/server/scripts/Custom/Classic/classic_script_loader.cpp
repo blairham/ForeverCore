@@ -209,6 +209,7 @@ void AddSC_classic_world_event_wareffort();
 void AddSC_classic_world_event_dragons_of_nightmare();
 void AddSC_classic_world_event_scourge_invasion();
 void AddSC_classic_npcs_special();
+void AddSC_classic_npc_j_eevee();
 void AddSC_classic_go_scripts();
 void AddSC_classic_forever_quest_mechanics();
 void AddSC_classic_legacy_of_valor();
@@ -431,6 +432,7 @@ void AddClassicScripts()
     AddSC_classic_world_event_dragons_of_nightmare();
     AddSC_classic_world_event_scourge_invasion();
     AddSC_classic_npcs_special();
+    AddSC_classic_npc_j_eevee();
     AddSC_classic_go_scripts();
     AddSC_classic_forever_quest_mechanics();
     AddSC_classic_legacy_of_valor();

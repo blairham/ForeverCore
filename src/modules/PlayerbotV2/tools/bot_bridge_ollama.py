@@ -10,7 +10,7 @@ Optional. Python 3, standard library only. Works with any service that speaks th
 
 Options: --url (default http://127.0.0.1:11434/v1, Ollama)  --model llama3.2:3b  --key (or the BOT_BRIDGE_API_KEY
 environment variable)  --workers 2  --timeout 45  --no-actions  --no-swearing  --no-typing-delay  --minds FOLDER  --think
---log FILE  --keep-alive 30m (or "server": leave how long the model stays loaded to the Ollama server)
+--log FILE
 (--host / --port still work and mean http://HOST:PORT/v1.)
 
 What it does:
@@ -84,7 +84,6 @@ TALK_TIMEOUT_S = 20    # bots' own talk: dropped sooner than a player's answer
 MAX_AGE_S = 50          # the server drops answers older than ReplyMaxAgeSec (60 s by default)
 HISTORY_LINES = 6       # lines of each conversation the model sees
 POLL_S = 0.2            # how often the events file is read
-WARM_TIMEOUT_S = 300    # warm() waits this long for the model to load
 MAX_WAIT_S = 8.0        # longest a chat line may wait for the model before it gets a fixed answer
 MAX_MEMORIES = 40       # per bot
 MEMORY_HALF_LIFE_S = 3 * 24 * 3600
@@ -392,7 +391,6 @@ class ChatApi:
                                    # spending the whole answer on hidden reasoning; turned off if the service refuses it
         self.lock = threading.Lock()
         self.can_warm = True       # Ollama's keep_alive call (warm); off once the service says it doesn't know it
-        self.keep_alive = "30m"    # what warm() asks for; None leaves it to the server (its OLLAMA_KEEP_ALIVE)
         self.avg_s = 0.5           # running average of one answer's time: on a slow PC (no graphics card) it grows, and the
                                    # main loop then gives fixed answers sooner instead of letting players wait
 
@@ -464,14 +462,10 @@ class ChatApi:
         service doesn't know /api/generate, and then this is never tried again."""
         if not self.can_warm or not self.url.endswith("/v1"):
             return
-        body = {"model": self.model}
-        if self.keep_alive is not None:
-            body["keep_alive"] = self.keep_alive
+        body = {"model": self.model, "keep_alive": "30m"}
         req = urllib.request.Request(self.url[:-3] + "/api/generate", data=json.dumps(body).encode("utf-8"), headers=self._headers())
         try:
-            # Long enough for a load to finish: Ollama aborts a load whose request hangs up, and a 12B model on CPU takes
-            # about 20 s, so with a chat's timeout the load was started and cancelled over and over.
-            with urllib.request.urlopen(req, timeout=max(self.timeout, WARM_TIMEOUT_S)) as r:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 r.read()
         except urllib.error.HTTPError as e:
             if e.code in (400, 404, 405):
@@ -1374,8 +1368,6 @@ def main():
                     "fails or is too busy (off by default; also BotBridge\\backup.txt)")
     ap.add_argument("--backup-model", default=None, help="the second service's model name")
     ap.add_argument("--backup-key", default=os.environ.get("BOT_BRIDGE_BACKUP_KEY", ""), help="the second service's key")
-    ap.add_argument("--keep-alive", default="30m", help="how long warm() asks Ollama to keep the model loaded (default 30m); "
-                    "'server' leaves it to the server's OLLAMA_KEEP_ALIVE")
     ap.add_argument("--log", default=None, help="write what this program prints to this file too (the launcher's ai-bots\\program.log)")
     opts = ap.parse_args()
     if opts.log:
@@ -1396,7 +1388,6 @@ def main():
         log("your own AI service from api.txt: %s at %s%s" % (opts.model, url, " (with a key)" if opts.key else ""))
     actions_on = not opts.no_actions
     api = ChatApi(url, opts.model, opts.key, opts.timeout)
-    api.keep_alive = None if opts.keep_alive == "server" else opts.keep_alive
     api.no_think = not opts.think
     backup = read_backup_settings(folder, opts)
     has_backup = bool(backup["url"] and backup["model"])
@@ -1516,7 +1507,7 @@ def _stop_on_sigterm(signum, frame):
 
 if __name__ == "__main__":
     # In a container this runs as PID 1, and the kernel drops a signal PID 1 has no handler for: the SIGTERM a stop sends was
-    # ignored, so every worldserver pod restart waited out the whole grace period (120 s) for the SIGKILL. SIGTERM now stops it
+    # ignored, so every container or service stop waited out its whole grace period for the SIGKILL. SIGTERM now stops it
     # like Ctrl-C, and the exit does not wait for the worker pool's in-flight model calls (their answers have nowhere to go).
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
     try:
