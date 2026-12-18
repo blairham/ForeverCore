@@ -9,10 +9,16 @@ jobs:
     runs-on: windows-latest
     env:
       CMAKE_BUILD_TYPE: RelWithDebInfo
-      MYSQL_ROOT_DIR: C:/Program Files/MySQL/MySQL Server 8.0
       OPENSSL_ROOT_DIR: C:/libs/openssl
     steps:
     - uses: actions/checkout@v7
+
+    # The runner image's MySQL moves with its updates (8.0, then 8.4): use the one on PATH, as CMake does
+    - name: Locate MySQL
+      run: |
+        $root = Split-Path (Split-Path (Get-Command mysql.exe).Source)
+        Write-Output "MySQL: $root"
+        "MYSQL_ROOT_DIR=$root" >> $env:GITHUB_ENV
 
     - name: Set reusable strings
       id: strings
