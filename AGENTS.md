@@ -93,8 +93,15 @@ Never rename an update that has already been applied anywhere. The updater track
 
 ## Build before a PR
 
-Upstream's three build workflows (Ubuntu, macOS, Windows) run in our fork on every PR and on pushes to `release`, so push and let them build rather than building locally. Upstream does not run them on our PRs until a maintainer approves the run, so put links to the fork's green runs in the upstream PR body.
+The three build workflows (Ubuntu, macOS, Windows) run in our fork, so push and let them build rather than building locally. **A push runs the workflow files of the branch pushed**, and there are two sets:
 
-Until Karrz1/ForeverCore#593 and #597 merge, every branch of upstream `forever` fails those workflows (warnings as errors, and the Windows job's MySQL path), and the first error hides any later one. So build a scratch branch that merges your `up-<topic>` with `up-werror-build` and `up-windows-mysql`, push it as `ci-<pr>`, and link its runs. Delete the `ci-*` branch once the upstream PR closes.
+- `release`'s copies build PRs and pushes to `release` only.
+- Upstream's copies, on the mirrors and on every branch cut from upstream (`up-*`, `ci-*`), build **every push to any branch**. So pushing a `ci-*` branch is all it takes to build it: no PR is needed, and opening one only builds it twice.
+
+That also means a mirror sync (`merge-upstream`) builds the mirror, which fails without the fixes below. Cancel those runs (`gh run list --branch forever`, `gh run cancel`); they only take runners from real work. Stopping them would mean renaming our workflows and disabling upstream's, which would also stop the `ci-*` builds.
+
+Upstream does not run the workflows on our PRs until a maintainer approves the run, so put links to the fork's green runs in the upstream PR body.
+
+Until Karrz1/ForeverCore#593 and #597 merge, every branch of upstream `forever` fails those workflows (warnings as errors, and the Windows job's MySQL path), and the first error hides any later one. So build a scratch branch that merges your `up-<topic>` with `up-werror-build` and `up-windows-mysql`, push it as `ci-<pr>`, and link its runs (`https://github.com/blairham/ForeverCore/actions?query=branch%3Aci-<pr>`). Delete the `ci-*` branch once the upstream PR closes.
 
 If you must build locally, do it niced and one build at a time: the builds share the colima disk with the live MySQL, so check there is about 30 GB free first.
