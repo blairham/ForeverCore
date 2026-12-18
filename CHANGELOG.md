@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.2](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.1...v0.1.44-rc.2) (2026-12-18)
+
+
+### Fixed
+
+* **bots:** the bot bridge takes --keep-alive again ([#61](https://github.com/blairham/ForeverCore/issues/61)) ([e7f9826](https://github.com/blairham/ForeverCore/commit/e7f9826e68d1edc7d7af321c84715a3f291e9f2d))
+
 ## [0.1.44-rc.1](https://github.com/blairham/ForeverCore/compare/v0.1.43-rc.6...v0.1.44-rc.1) (2026-12-18)
 
 
