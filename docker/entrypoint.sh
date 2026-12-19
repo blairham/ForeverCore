@@ -52,6 +52,14 @@ REALM_PUBLIC="${PUBLIC_ADDRESS:+1}"
 if [ -z "${AUTH_UPDATES:-}" ]; then
     if [ "$AUTH_DB_HOST" = "$DB_HOST" ] && [ "$AUTH_DB_PORT" = "$DB_PORT" ]; then AUTH_UPDATES=1; else AUTH_UPDATES=0; fi
 fi
+# WORLD_UPDATES: whether this worldserver applies the world and hotfixes updates (Updates.EnableDatabases 4 and 8).
+# Realms that share WORLD_DB and HOTFIXES_DB leave them to one realm of the group (WORLD_UPDATES=1, the default): started
+# together, each applied the same files at once and failed on the others' duplicate keys and deadlocks, restarting until
+# one had applied them all. A realm with WORLD_UPDATES=0 starts only once both databases hold every update file its own
+# image ships (wait_world_updates), so it never runs against a world older than its build.
+: "${WORLD_UPDATES:=1}"
+# SOURCE_DIR: the source tree in the image, which the updater's include paths ($/sql/...) are relative to
+: "${SOURCE_DIR:=/src/TrinityCore}"
 # REALM_SECURITY: auth.realmlist.allowedSecurityLevel, the lowest account security level that may enter the realm
 # (0 player, 1 moderator, 2 game master, 3 administrator). bnetserver lists a realm only to accounts allowed in it, so a
 # test realm with REALM_SECURITY=3 is seen by administrators alone. Unset: the row's value is left as it is.
@@ -70,6 +78,8 @@ check_realm_env() {
     realm_type_settings >/dev/null
     [[ "$AUTH_UPDATES" =~ ^[01]$ ]] \
         || { echo "[entrypoint] ERROR: AUTH_UPDATES must be 0 or 1, got '$AUTH_UPDATES'" >&2; exit 1; }
+    [[ "$WORLD_UPDATES" =~ ^[01]$ ]] \
+        || { echo "[entrypoint] ERROR: WORLD_UPDATES must be 0 or 1, got '$WORLD_UPDATES'" >&2; exit 1; }
     [[ "$AUTH_DB_PORT" =~ ^[1-9][0-9]{0,4}$ ]] \
         || { echo "[entrypoint] ERROR: AUTH_DB_PORT must be a TCP port, got '$AUTH_DB_PORT'" >&2; exit 1; }
     [ -z "$REALM_SECURITY" ] || [[ "$REALM_SECURITY" =~ ^[0-3]$ ]] \
@@ -152,6 +162,45 @@ wait_for_mysql() {
     fi
 }
 
+# update_files <db>: the names of the update files this image ships for <db>, in the directories its updates_include
+# table names (the updater reads the same directories and records each file it applies by name in <db>.updates)
+update_files() {
+    local path
+    mysql_q "SELECT path FROM \`$1\`.updates_include" | while IFS= read -r path; do
+        path="${SOURCE_DIR}${path#\$}"
+        if [ -d "$path" ]; then find "$path" -type f -name '*.sql' | sed 's#.*/##'; fi
+    done | sort -u
+}
+
+# missing_updates <db>: how many of this image's update files <db>.updates does not record yet. Before the database
+# has its updater tables (its owner has not created it yet) the answer is empty, which the caller treats as not ready.
+missing_updates() {
+    local want have
+    want="$(update_files "$1" 2>/dev/null)" || return 0
+    [ -n "$want" ] || return 0
+    have="$(mysql_q "SELECT name FROM \`$1\`.updates" 2>/dev/null)" || return 0
+    comm -23 <(echo "$want") <(echo "$have" | sort -u) | grep -c . || true
+}
+
+# wait_world_updates: with WORLD_UPDATES=0, wait until the realm that owns the shared world and hotfixes databases has
+# applied every update this image ships to them. Runs after wait_for_mysql, whose TERM trap also ends this wait.
+wait_world_updates() {
+    local db n told
+    [ "$WORLD_UPDATES" = 0 ] || return 0
+    for db in "$WORLD_DB" "$HOTFIXES_DB"; do
+        told=-60
+        while n="$(missing_updates "$db")"; [ "$n" != 0 ]; do
+            if (( SECONDS - told >= 60 )); then
+                echo "[entrypoint] WORLD_UPDATES=0: waiting for the realm that applies the ${db} updates" \
+                    "(${n:-all} of this image's update files not applied yet)"
+                told=$SECONDS
+            fi
+            sleep 5
+        done
+        echo "[entrypoint] ${db}: every update of this image is applied"
+    done
+}
+
 # DBC.Locale: DBC_LOCALE if set, else the first language folder found in data/dbc (the client's language)
 dbc_locale() {
     local name="${DBC_LOCALE:-}" i
@@ -192,7 +241,8 @@ configure_worldserver() {
     setkey "$f" Network.EnterEncryptedModeRegionGroup 8
     setkey "$f" Realm.CfgContentSetID "$content_set"
     setkey "$f" Realm.SuperDistrictID "$super_district"
-    setkey "$f" Updates.EnableDatabases "$((AUTH_UPDATES ? 15 : 14))"
+    # 1 auth, 2 characters (always: each realm has its own), 4 world and 8 hotfixes (shared within a realm group)
+    setkey "$f" Updates.EnableDatabases "$((AUTH_UPDATES + 2 + (WORLD_UPDATES ? 12 : 0)))"
     setkey "$f" Updates.AutoSetup 1
     setkey "$f" DBC.Locale "$(dbc_locale)"
     setkey "$f" mmap.enablePathFinding "${MMAP_PATHFINDING:-0}"
@@ -425,6 +475,7 @@ case "${1:-worldserver}" in
         check_data
         check_mmaps
         wait_for_mysql
+        wait_world_updates
         init_playerbot_db
         register_realm
         exec "$ROOT/bin/worldserver" -c "$ETC/worldserver.conf" "$@"

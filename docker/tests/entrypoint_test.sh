@@ -191,6 +191,58 @@ checks=$((checks + 1))
 d="$TMP/badgroup"
 run_configure "$d" REALM_GROUP=0 && fail "REALM_GROUP=0 accepted"
 
+# --- WORLD_UPDATES: one realm of a group applies the shared world and hotfixes updates (blairham/ForeverDeploy#53)
+for row in "1 1 15" "0 1 3" "0 0 2" "1 0 14"; do
+    read -r world auth want <<<"$row"
+    d="$TMP/world-updates-$world-$auth"
+    run_configure "$d" WORLD_UPDATES="$world" AUTH_UPDATES="$auth" \
+        || fail "WORLD_UPDATES=$world AUTH_UPDATES=$auth: configure_worldserver failed: $(cat "$d/out.log")"
+    expect "WORLD_UPDATES=$world AUTH_UPDATES=$auth Updates.EnableDatabases" "$want" \
+        "$(value "$d/etc/worldserver.conf" Updates.EnableDatabases)"
+done
+checks=$((checks + 1))
+run_configure "$TMP/world-updates-bad" WORLD_UPDATES=2 && fail "WORLD_UPDATES=2 accepted"
+
+# missing_updates: the image's update files (in the include directories) that <db>.updates does not record yet.
+# mysql_q is a stand-in: RECORDED lists the applied names; NO_TABLES=1 answers as a database with no updater tables.
+src="$TMP/src"
+mkdir -p "$src/sql/updates/world/master" "$src/sql/custom/world"
+touch "$src/sql/updates/world/master/2026_01_01_00_world.sql" "$src/sql/updates/world/master/2026_01_02_00_world.sql" \
+    "$src/sql/custom/world/2026_01_03_00_world_forever_x.sql" "$src/sql/custom/world/README.md"
+missing() { # missing <recorded names, space-separated> [VAR=value ...]
+    local recorded="$1"; shift
+    env -i PATH="$PATH" DB_PASSWORD=x SOURCE_DIR="$src" RECORDED="$recorded" "$@" bash -c '
+        source "$1"
+        mysql_q() {
+            [ "${NO_TABLES:-0}" = 0 ] || return 1
+            case "$1" in
+                *updates_include*) printf "%s\n" "\$/sql/updates/world" "\$/sql/custom/world" "\$/sql/old/gone/world" ;;
+                *) printf "%s\n" $RECORDED ;;
+            esac
+        }
+        missing_updates world
+    ' _ "$ENTRYPOINT"
+}
+all="2026_01_01_00_world.sql 2026_01_02_00_world.sql 2026_01_03_00_world_forever_x.sql"
+expect "missing_updates: all applied" 0 "$(missing "$all")"
+expect "missing_updates: all applied, and older files the image no longer has" 0 "$(missing "$all 2020_01_01_00_world.sql")"
+expect "missing_updates: the image's newest file not applied" 1 "$(missing "2026_01_01_00_world.sql 2026_01_02_00_world.sql")"
+expect "missing_updates: none applied" 3 "$(missing "")"
+expect "missing_updates: no updater tables yet" "" "$(missing "" NO_TABLES=1)"
+
+# wait_world_updates returns at once when nothing is missing, and when this realm applies the updates itself
+for world in 0 1; do
+    checks=$((checks + 1))
+    env -i PATH="$PATH" DB_PASSWORD=x SOURCE_DIR="$src" WORLD_UPDATES="$world" RECORDED="$all" \
+        timeout 10 bash -c 'source "$1"; mysql_q() { case "$1" in *updates_include*) echo "\$/sql/updates/world"; echo "\$/sql/custom/world" ;; *) printf "%s\n" $RECORDED ;; esac; }; wait_world_updates' \
+        _ "$ENTRYPOINT" >/dev/null || fail "wait_world_updates WORLD_UPDATES=$world did not return"
+done
+# and waits while one is missing
+checks=$((checks + 1))
+env -i PATH="$PATH" DB_PASSWORD=x SOURCE_DIR="$src" WORLD_UPDATES=0 RECORDED="2026_01_01_00_world.sql" \
+    timeout 3 bash -c 'source "$1"; mysql_q() { case "$1" in *updates_include*) echo "\$/sql/updates/world" ;; *) printf "%s\n" $RECORDED ;; esac; }; wait_world_updates' \
+    _ "$ENTRYPOINT" >/dev/null && fail "wait_world_updates started with an update missing"
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures of $checks checks failed"
     exit 1
