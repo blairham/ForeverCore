@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.5](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.4...v0.1.44-rc.5) (2026-12-19)
+
+
+### Added
+
+* **docker:** one realm of a group applies the shared world updates ([#67](https://github.com/blairham/ForeverCore/issues/67)) ([4eebc18](https://github.com/blairham/ForeverCore/commit/4eebc1878f20043b83d8a870665f461dca1ec1fc))
+
 ## [0.1.44-rc.4](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.3...v0.1.44-rc.4) (2026-12-19)
 
 
