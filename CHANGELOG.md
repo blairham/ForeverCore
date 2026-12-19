@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.4](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.3...v0.1.44-rc.4) (2026-12-19)
+
+
+### Fixed
+
+* **world:** .tele CityOfDalaran lands at the dungeon start ([d7c0bb1](https://github.com/blairham/ForeverCore/commit/d7c0bb138cb6eab7d631b77c5ca62a67875cb5e9))
+
 ## [0.1.44-rc.3](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.2...v0.1.44-rc.3) (2026-12-19)
 
 
