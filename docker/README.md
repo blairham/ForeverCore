@@ -73,7 +73,8 @@ single realm this setup has always run, so an existing realm picks up a new imag
 | `WORLD_DB` | `world` | world data: share it between realms or give each its own |
 | `HOTFIXES_DB` | `hotfixes` | hotfix data, likewise |
 | `AUTH_DB_HOST`, `AUTH_DB_PORT`, `AUTH_DB_USER`, `AUTH_DB_PASSWORD` | the `DB_` values | where the auth database is: another server's for a realm on a central login (below) |
-| `AUTH_UPDATES` | `1`, or `0` when `AUTH_DB_HOST`/`PORT` differ from `DB_HOST`/`PORT` | whether this worldserver applies the auth updates (`Updates.EnableDatabases` 15 or 14) |
+| `AUTH_UPDATES` | `1`, or `0` when `AUTH_DB_HOST`/`PORT` differ from `DB_HOST`/`PORT` | whether this worldserver applies the auth updates (`Updates.EnableDatabases` 1) |
+| `WORLD_UPDATES` | `1` | whether this worldserver applies the world and hotfixes updates (`Updates.EnableDatabases` 4 and 8). Realms sharing `WORLD_DB` and `HOTFIXES_DB` set `1` on one realm and `0` on the rest: started together, each applied the same files at once and crashed on the others' duplicate keys and deadlocks. A realm with `0` waits until both databases record every update file its image ships, then starts |
 | `REALM_SECURITY` | unset (the row's value stays) | `realmlist.allowedSecurityLevel`: 0 player, 1 moderator, 2 game master, 3 administrator. bnetserver lists a realm only to accounts allowed in |
 
 `REALM_TYPE`, with TrinityCore's `RealmType` (`src/server/shared/Realm/Realm.h`) and the Classic 1.60 rulesets
