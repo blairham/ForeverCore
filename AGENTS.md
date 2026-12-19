@@ -102,6 +102,6 @@ That also means a mirror sync (`merge-upstream`) builds the mirror, which fails 
 
 Upstream does not run the workflows on our PRs until a maintainer approves the run, so put links to the fork's green runs in the upstream PR body.
 
-Until Karrz1/ForeverCore#593 and #597 merge, every branch of upstream `forever` fails those workflows (warnings as errors, and the Windows job's MySQL path), and the first error hides any later one. So build a scratch branch that merges your `up-<topic>` with `up-werror-build` and `up-windows-mysql`, push it as `ci-<pr>`, and link its runs (`https://github.com/blairham/ForeverCore/actions?query=branch%3Aci-<pr>`). Delete the `ci-*` branch once the upstream PR closes.
+Upstream 0.1.43 shipped the warnings-as-errors fixes (#593). Until Karrz1/ForeverCore#597 merges, the Windows workflow still fails on upstream branches (its MySQL path), and the first error hides any later one. So build a scratch branch that merges your `up-<topic>` with `up-windows-mysql`, push it as `ci-<pr>`, and link its runs (`https://github.com/blairham/ForeverCore/actions?query=branch%3Aci-<pr>`). Delete the `ci-*` branch once the upstream PR closes.
 
 If you must build locally, do it niced and one build at a time: the builds share the colima disk with the live MySQL, so check there is about 30 GB free first.
