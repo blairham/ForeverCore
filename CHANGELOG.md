@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.3](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.2...v0.1.44-rc.3) (2026-12-19)
+
+
+### Added
+
+* **sync:** upstream forever-bots, client 1.60.1.71542 ([488c0bb](https://github.com/blairham/ForeverCore/commit/488c0bb58a11d5a56583e832df18b8b289885d3a))
+
 ## [0.1.44-rc.2](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.1...v0.1.44-rc.2) (2026-12-18)
 
 
