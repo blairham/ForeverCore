@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.6](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.5...v0.1.44-rc.6) (2026-12-20)
+
+
+### Fixed
+
+* **world:** saved keybindings survive every loading screen, not only login ([893eb9e](https://github.com/blairham/ForeverCore/commit/893eb9e6f73c95a2874a1380e205890104e885d0))
+
 ## [0.1.44-rc.5](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.4...v0.1.44-rc.5) (2026-12-19)
 
 
