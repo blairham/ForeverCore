@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.7](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.6...v0.1.44-rc.7) (2026-12-20)
+
+
+### Fixed
+
+* **database:** a world server rides out a database outage instead of crashing ([2f604bb](https://github.com/blairham/ForeverCore/commit/2f604bbbe852339d66c7544dc4846aff1367517c))
+
 ## [0.1.44-rc.6](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.5...v0.1.44-rc.6) (2026-12-20)
 
 
