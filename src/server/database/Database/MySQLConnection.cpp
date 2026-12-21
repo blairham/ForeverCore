@@ -728,6 +728,7 @@ bool MySQLConnection::_HandleMySQLErrno(uint32 errNo)
         case CR_SERVER_GONE_ERROR:
         case CR_SERVER_LOST:
         case CR_SERVER_LOST_EXTENDED:
+        case ER_SERVER_SHUTDOWN:    // a clean MySQL shutdown answers the query in progress with 1053: the connection is going away too
         {
             if (m_Mysql)
             {
