@@ -1053,7 +1053,7 @@ void Creature::RegenerateHealth()
         // Only pets have spirit from pet_levelstats; a charmed or summoned creature without it keeps the 1.5%.
         if (IsPet() && GetCharmerOrOwnerGUID().IsPlayer() && GetStat(STAT_SPIRIT) > 0.0f)
             addvalue = uint32(ClassicOCTRegenHPFromSpirit(GetClass(), GetStat(STAT_SPIRIT)) * 4.0f * HealthIncreaseRate
-                * CREATURE_REGEN_INTERVAL / (5.0f * IN_MILLISECONDS) + 0.5f);
+                * CREATURE_REGEN_INTERVAL / (5.0f * float(IN_MILLISECONDS)) + 0.5f);
         else
             addvalue = 0.015f * ((float)GetMaxHealth()) * HealthIncreaseRate;
     }
