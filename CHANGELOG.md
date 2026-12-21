@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.44-rc.8](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.7...v0.1.44-rc.8) (2026-12-21)
+
+
+### Added
+
+* **docker:** build upstream TrinityCore flavor images for ForeverDeploy ([#74](https://github.com/blairham/ForeverCore/issues/74)) ([0f31faf](https://github.com/blairham/ForeverCore/commit/0f31faf1ffb2ef009a1dee362cf2df1a2a15dfa1))
+
 ## [0.1.44-rc.7](https://github.com/blairham/ForeverCore/compare/v0.1.44-rc.6...v0.1.44-rc.7) (2026-12-20)
 
 
