@@ -1,0 +1,117 @@
+# The images of blairham/ForeverDeploy's upstream TrinityCore flavors (retail, cata-classic, wotlk-classic, wotlk-335):
+# upstream TrinityCore at the commit docker/upstream/flavors/<flavor>.env pins, built with docker/upstream/Dockerfile
+# natively on GitHub's arm64 runner (the EKS nodes are Graviton) and pushed to ECR as <IMAGE>:<the commit's first 12
+# characters>. Nothing of ForeverCore's own server goes in.
+#
+# Run by hand (Actions > Upstream images > Run workflow), one flavor at a time, after moving its pin; then set
+# BNETSERVER_TAG/AUTHSERVER_TAG in ForeverDeploy's flavors/<flavor>/versions.env and WORLDSERVER_TAG in its realms.
+# The flavor's ECR repository must exist first (ForeverDeploy terraform: enable_<flavor> = true).
+#
+# Pull requests that touch docker/upstream/ build the image without pushing it (no AWS credentials on a pull request),
+# so a broken Dockerfile or pin shows before it is merged.
+#
+# Repository variables (as for images.yml): AWS_ECR_PUSH_ROLE_ARN, AWS_ACCOUNT_ID, AWS_REGION (optional).
+name: Upstream images
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "The flavor (docker/upstream/flavors/<flavor>.env)"
+        type: choice
+        required: true
+        options: [wotlk-335, cata-classic, retail, wotlk-classic]
+      push:
+        description: "Push the image to ECR (off: build only)"
+        type: boolean
+        default: true
+  pull_request:
+    branches: [release]
+    paths: [docker/upstream/**, .github/workflows/upstream-images.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-images-${{ github.event.inputs.flavor || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  image:
+    name: ${{ github.event.inputs.flavor || 'wotlk-335' }} (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write # OIDC token for the AWS role (workflow_dispatch only)
+    steps:
+      # The compile needs ~12 GB; the standard runner image ships SDKs this build never uses (as in images.yml)
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache \
+            /usr/local/share/powershell /usr/share/swift /usr/local/share/chromium /usr/local/lib/node_modules
+          docker system prune -af >/dev/null
+          df -h /
+
+      - uses: actions/checkout@v7
+
+      # A pull request builds 3.3.5, the smallest of the four, to check the Dockerfile; a run builds the chosen one
+      - name: Pin
+        id: pin
+        env:
+          FLAVOR: ${{ github.event.inputs.flavor || 'wotlk-335' }}
+        run: |
+          set -eu
+          f="docker/upstream/flavors/${FLAVOR}.env"
+          [ -f "$f" ] || { echo "::error::no $f"; exit 1; }
+          for k in TC_BRANCH TC_COMMIT TDB_URL IMAGE; do
+            v="$(sed -n "s/^${k}=//p" "$f")"
+            [ -n "$v" ] || { echo "::error::$f has no $k"; exit 1; }
+            echo "$(echo "$k" | tr 'A-Z_' 'a-z-')=$v" >> "$GITHUB_OUTPUT"
+          done
+          echo "tag=$(sed -n 's/^TC_COMMIT=//p' "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: AWS credentials
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.push == 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: upstream-images-${{ github.run_id }}
+
+      - name: ECR login
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.push == 'true'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build
+        env:
+          TC_BRANCH: ${{ steps.pin.outputs.tc-branch }}
+          TC_COMMIT: ${{ steps.pin.outputs.tc-commit }}
+          TDB_URL: ${{ steps.pin.outputs.tdb-url }}
+          IMAGE: ${{ steps.pin.outputs.image }}
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          docker build \
+            --build-arg TC_BRANCH="$TC_BRANCH" --build-arg TC_COMMIT="$TC_COMMIT" --build-arg TDB_URL="$TDB_URL" \
+            --build-arg BUILD_JOBS="$(nproc)" \
+            -t "$IMAGE:$TAG" docker/upstream
+          # the image answers for itself: its login server and a world server config from the environment
+          docker run --rm -e DB_PASSWORD=x "$IMAGE:$TAG" configure worldserver | grep -E '^(RealmID|WorldServerPort|LoginDatabaseInfo) '
+          docker run --rm "$IMAGE:$TAG" sh -c 'ls /opt/trinitycore/bin; cat /opt/trinitycore/revision'
+
+      - name: Push
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.push == 'true'
+        env:
+          REMOTE: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/${{ steps.pin.outputs.image }}:${{ steps.pin.outputs.tag }}
+          LOCAL: ${{ steps.pin.outputs.image }}:${{ steps.pin.outputs.tag }}
+        run: |
+          docker tag "$LOCAL" "$REMOTE"
+          docker push "$REMOTE"
+          {
+            echo "### ${{ steps.pin.outputs.image }}:${{ steps.pin.outputs.tag }}"
+            echo "TrinityCore/TrinityCore@${{ steps.pin.outputs.tc-commit }} (${{ steps.pin.outputs.tc-branch }})"
+          } >> "$GITHUB_STEP_SUMMARY"
